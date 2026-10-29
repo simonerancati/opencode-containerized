@@ -1,0 +1,36 @@
+name: opencode-devbox
+
+services:
+  devbox:
+    build:
+      context: .
+      args:
+        USER_ID: ${USER_ID:-1000}
+        GROUP_ID: ${GROUP_ID:-1000}
+        OPENCODE_VERSION: ${OPENCODE_VERSION:-latest}
+    image: opencode-devbox:latest
+    init: true
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+    # Limiti di risorse (facoltativo): OC_CPUS e OC_MEMORY nel .env
+    cpus: ${OC_CPUS:-0}
+    mem_limit: ${OC_MEMORY:-0}
+    environment:
+      TERM: ${TERM:-xterm-256color}
+      COLORTERM: ${COLORTERM:-truecolor}
+    # Facoltativo: API key e altre variabili (vedi .env.example)
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      # codice del progetto (workdir del container)
+      - ${WORKSPACE:-.}:/workspace
+      # config, dati, stato e cache: locali al progetto, non globali
+      - ${WORKSPACE:-.}/.opencode-box/config:/home/dev/.config/opencode
+      # tool installati a runtime (npm -g, pipx, uv...) sopravvivono ai riavvii
+      - ${WORKSPACE:-.}/.opencode-box/local:/home/dev/.local
+      - ${WORKSPACE:-.}/.opencode-box/data:/home/dev/.local/share/opencode
+      - ${WORKSPACE:-.}/.opencode-box/state:/home/dev/.local/state/opencode
+      - ${WORKSPACE:-.}/.opencode-box/cache:/home/dev/.cache/opencode
+    command: ["opencode"]

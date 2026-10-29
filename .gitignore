@@ -1,0 +1,26 @@
+# --- Segreti e configurazione locale ---------------------------------
+# .env contiene UID/GID, eventuali API key e impostazioni personali.
+# .env.example va invece versionato: è il modello da copiare.
+.env
+.env.*
+!.env.example
+
+# --- Stato locale di OpenCode ----------------------------------------
+# Config, login, sessioni, database, cache e tool installati a runtime.
+# Ogni progetto ha la sua copia: non va versionata.
+.opencode-box/
+
+# Cartella montata come /workspace quando si usa docker compose
+# con WORKSPACE=workspace nel .env.
+workspace/
+
+# --- File temporanei e di sistema ------------------------------------
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

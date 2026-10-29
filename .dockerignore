@@ -1,0 +1,9 @@
+.env
+.env.*
+.git
+.gitignore
+.opencode-box
+workspace
+README.md
+compose.yaml
+bin
