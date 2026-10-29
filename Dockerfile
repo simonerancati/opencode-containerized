@@ -4,8 +4,8 @@
 #
 # Contiene solo l'ultima versione di OpenCode su una base Debian slim: nessun
 # tool di sviluppo preinstallato. Gli altri strumenti si installano quando
-# servono, direttamente dentro il container (OpenCode stesso può farlo con
-# `sudo apt-get`, `npm -g`, `pipx`, ecc.).
+# servono, direttamente dentro il container (con `sudo apt-get`, oppure con
+# `npm -g`/`pipx` dopo aver installato il relativo runtime).
 #
 # Le installazioni fatte in ~/.local sopravvivono ai riavvii perché la cartella
 # è montata dall'host (vedi bin/oc e compose.yaml); i pacchetti apt invece
@@ -13,13 +13,19 @@
 #
 # L'utente interno viene creato con UID/GID dell'host (build args) così i file
 # scritti in /workspace restano di proprietà dell'utente host.
+#
+# La base è Debian slim pura: Node.js non è incluso, OpenCode è un binario
+# standalone.
+#
+# `stable-slim` segue la stable corrente di Debian (oggi trixie). Non esiste un
+# tag `latest-slim`: per una base fissa usa `debian:trixie-slim` (o
+# `debian:bookworm-slim`), così un rebuild non cambia sistema operativo.
 
-FROM node:24-bookworm-slim
+FROM debian:stable-slim
 
 ARG USER_ID=1000
 ARG GROUP_ID=1000
 ARG USER_NAME=dev
-ARG OPENCODE_VERSION=latest
 ARG TZ=Europe/Rome
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -36,15 +42,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # curl + ca-certificates: per scaricare/installare qualsiasi cosa.
 # git + openssh-client: per lavorare su repository e push via SSH.
 # sudo: permette a OpenCode di installare pacchetti di sistema quando servono.
+# tar: per estrarre il binario standalone di OpenCode.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git openssh-client sudo \
+      ca-certificates curl git openssh-client sudo tar \
  && rm -rf /var/lib/apt/lists/*
 
 # --------------------------------------------------------------- utente dev
 RUN set -eux; \
-    userdel -r node 2>/dev/null || true; \
-    groupdel node 2>/dev/null || true; \
     if getent group "${GROUP_ID}" >/dev/null; then \
       group_name="$(getent group "${GROUP_ID}" | cut -d: -f1)"; \
     else \
@@ -63,18 +68,24 @@ RUN set -eux; \
     git config --system --add safe.directory '*'
 
 # ---------------------------------------------------------------- OpenCode
-# `latest` = ultima versione pubblicata su npm. npm scarica tutte le varianti
-# di piattaforma dell'installer: dopo il postinstall teniamo solo il binario
-# linux dell'architettura corrente, così l'immagine resta minima.
-RUN npm install -g --prefix /usr/local --cache /tmp/npm-cache \
-      --no-fund --no-audit "@opencode/cli@${OPENCODE_VERSION}" \
- && rm -rf /tmp/npm-cache \
- && arch="$(node -p 'process.arch')" \
- && pkgs="/usr/local/lib/node_modules/@opencode/cli/node_modules/@opencode" \
- && if [ -d "$pkgs" ]; then \
-      find "$pkgs" -mindepth 1 -maxdepth 1 -type d ! -name "cli-linux-${arch}" -exec rm -rf {} +; \
-    fi \
- && opencode --version
+# Binario nativo standalone: non serve Node.js né npm. L'URL punta sempre
+# all'ultima release pubblicata; CACHE_BUST invalida il layer a ogni build così
+# non si riusa un binario vecchio dalla cache di Docker.
+ARG CACHE_BUST=0
+RUN set -eux; \
+    : "${CACHE_BUST}"; \
+    arch="$(dpkg --print-architecture)"; \
+    case "${arch}" in \
+      amd64) oc_arch="x64" ;; \
+      arm64) oc_arch="arm64" ;; \
+      *) echo "Architettura non supportata: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    url="https://opencode.ai/update/api/latest/cli/opencode/opencode-linux-${oc_arch}.tar.gz"; \
+    curl -fsSLo /tmp/opencode.tar.gz "${url}"; \
+    tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin opencode; \
+    rm -f /tmp/opencode.tar.gz; \
+    chmod 0755 /usr/local/bin/opencode; \
+    opencode --version
 
 # ------------------------------------------------------------------ runtime
 WORKDIR /workspace

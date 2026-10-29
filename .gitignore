@@ -10,6 +10,15 @@
 # Ogni progetto ha la sua copia: non va versionata.
 .opencode-box/
 
+# Cache e stato runtime di OpenCode generati nel progetto o nelle
+# directory XDG locali (es. eseguendo opencode direttamente sull'host).
+.opencode/cache/
+.opencode/log/
+.opencode-box/cache/
+.cache/opencode/
+.local/share/opencode/
+.local/state/opencode/
+
 # Cartella montata come /workspace quando si usa docker compose
 # con WORKSPACE=workspace nel .env.
 workspace/

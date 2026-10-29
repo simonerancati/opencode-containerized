@@ -4,7 +4,8 @@
 #
 #   bin/oc                              # TUI di OpenCode sulla cartella corrente
 #   bin/oc init                         # crea .env, cartelle locali e builda l'immagine
-#   bin/oc build [--no-cache]           # (ri)builda l'immagine
+#   bin/oc build [--no-cache]           # (ri)builda l'immagine con le ultime versioni
+#   bin/oc update                       # alias di build
 #   bin/oc shell                        # bash interattiva nel container
 #   bin/oc exec -- CMD ...              # esegue un comando qualsiasi nel container
 #   bin/oc paths                        # mostra i percorsi usati
@@ -16,7 +17,6 @@
 #       --image NAME        immagine da usare
 #       --workspace DIR     cartella host montata in /workspace
 #       --box-dir DIR       cartella locale per config/cache/tool
-#       --opencode-version V  versione di @opencode/cli da installare
 #   -p, --port SPEC         pubblica una porta (es. 4096:4096), ripetibile
 #   -v, --mount SPEC        bind mount extra, ripetibile
 #       --docker-arg ARG    argomento extra per docker run, ripetibile
@@ -26,13 +26,13 @@
 #
 # Variabili d'ambiente equivalenti:
 #   OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS, OC_DOCKER_SOCKET,
-#   WORKSPACE, OC_BOX_DIR, OPENCODE_VERSION
+#   WORKSPACE, OC_BOX_DIR, OC_UPDATE_INTERVAL
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${OC_IMAGE:-opencode-devbox:latest}"
-OPENCODE_VERSION="${OPENCODE_VERSION:-latest}"
+OC_UPDATE_INTERVAL="${OC_UPDATE_INTERVAL:-86400}"
 WORKSPACE_ARG="${WORKSPACE:-}"
 BOX_DIR_ARG="${OC_BOX_DIR:-}"
 EXTRA_ENV_FILES=()
@@ -54,7 +54,8 @@ Comandi:
   (nessuno)                 avvia la TUI di OpenCode nel container
   <argomenti opencode>      passati a opencode (es. "bin/oc run 'spiega il repo'")
   init                      crea .env, le cartelle locali e builda l'immagine
-  build [--no-cache]        (ri)builda l'immagine
+  build [--no-cache]        (ri)builda l'immagine con le ultime versioni
+  update                    alias di build: aggiorna base e OpenCode
   shell [argomenti bash]    apre una bash interattiva nel container
   exec -- CMD ...           esegue un comando qualsiasi nel container
   paths                     mostra workspace e cartelle di stato locali
@@ -66,7 +67,6 @@ Opzioni (vanno PRIMA del comando, sovrascrivono le variabili d'ambiente):
       --image NAME          nome/tag dell'immagine
       --workspace DIR       cartella host montata in /workspace
       --box-dir DIR         cartella locale per config/cache/tool
-      --opencode-version V  versione di @opencode/cli da installare
   -p, --port SPEC           pubblica una porta (es. 4096:4096), ripetibile
   -v, --mount SPEC          bind mount extra (es. ~/dati:/dati:ro), ripetibile
       --docker-arg ARG      argomento extra per docker run, ripetibile
@@ -84,7 +84,8 @@ Esempi:
   bin/oc -- --server http://localhost:4096
 
 L'immagine contiene solo OpenCode: gli altri tool si installano dal container
-(sudo apt-get install ..., npm install -g ..., pipx install ...).
+(sudo apt-get install ..., npm install -g ... dopo aver installato nodejs/npm,
+pipx install ...).
 
 Variabili d'ambiente:
   OC_IMAGE          nome/tag immagine        (default: opencode-devbox:latest)
@@ -94,7 +95,7 @@ Variabili d'ambiente:
   OC_DOCKER_SOCKET  "1" per montare /var/run/docker.sock
   WORKSPACE         cartella host montata in /workspace (default: $PWD)
   OC_BOX_DIR        cartella locale di config/cache (default: $WORKSPACE/.opencode-box)
-  OPENCODE_VERSION  versione di @opencode/cli (default: latest)
+  OC_UPDATE_INTERVAL secondi tra un controllo aggiornamenti e l'altro (default: 86400, "off" per disattivare)
 EOF
 }
 
@@ -117,8 +118,6 @@ parse_opts() {
       --workspace=*) WORKSPACE_ARG="${1#*=}"; shift ;;
       --box-dir) need_value "$@"; BOX_DIR_ARG="$2"; shift 2 ;;
       --box-dir=*) BOX_DIR_ARG="${1#*=}"; shift ;;
-      --opencode-version) need_value "$@"; OPENCODE_VERSION="$2"; shift 2 ;;
-      --opencode-version=*) OPENCODE_VERSION="${1#*=}"; shift ;;
       -p | --port) need_value "$@"; EXTRA_DOCKER_ARGS+=(--publish "$2"); shift 2 ;;
       --port=*) EXTRA_DOCKER_ARGS+=(--publish "${1#*=}"); shift ;;
       -v | --mount) need_value "$@"; EXTRA_DOCKER_ARGS+=(--volume "$2"); shift 2 ;;
@@ -175,17 +174,51 @@ image_exists() {
 
 build_image() {
   need_docker
-  log "build immagine $IMAGE (opencode $OPENCODE_VERSION)"
+  log "build immagine $IMAGE"
   docker build \
+    --pull \
     --build-arg "USER_ID=$(id -u)" \
     --build-arg "GROUP_ID=$(id -g)" \
-    --build-arg "OPENCODE_VERSION=$OPENCODE_VERSION" \
+    --build-arg "CACHE_BUST=$(date +%s)" \
     -t "$IMAGE" "$@" "$ROOT_DIR"
+  # ricordiamo quando abbiamo aggiornato, per il refresh automatico
+  local stamp
+  stamp="$(image_stamp)"
+  mkdir -p "$(dirname "$stamp")" 2>/dev/null || true
+  date +%s > "$stamp" 2>/dev/null || true
+}
+
+image_stamp() {
+  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/opencode-devbox"
+  local slug
+  slug="$(printf '%s' "$IMAGE" | tr '/:' '__')"
+  printf '%s/%s.last-build' "$dir" "$slug"
+}
+
+should_refresh_image() {
+  local interval="$OC_UPDATE_INTERVAL" stamp last now
+  [ "$interval" = "off" ] && return 1
+  case "$interval" in '' | *[!0-9]*) return 1 ;; esac
+  stamp="$(image_stamp)"
+  mkdir -p "$(dirname "$stamp")" 2>/dev/null || return 1
+  [ -f "$stamp" ] || return 0
+  last="$(cat "$stamp" 2>/dev/null || printf 0)"
+  case "$last" in '' | *[!0-9]*) last=0 ;; esac
+  now="$(date +%s)"
+  [ $((now - last)) -ge "$interval" ]
 }
 
 ensure_image() {
   need_docker
-  image_exists || build_image
+  if ! image_exists; then
+    build_image
+    return
+  fi
+  should_refresh_image || return 0
+  log "controllo aggiornamenti (intervallo ${OC_UPDATE_INTERVAL}s)"
+  if ! build_image; then
+    log "avviso: aggiornamento non riuscito, uso l'immagine esistente"
+  fi
 }
 
 ensure_dirs() {
@@ -264,18 +297,17 @@ init() {
 # Generato da bin/oc init — modificalo se serve.
 USER_ID=$(id -u)
 GROUP_ID=$(id -g)
-OPENCODE_VERSION=$OPENCODE_VERSION
 WORKSPACE=$WORKSPACE
 EOF
     log "creato $ROOT_DIR/.env"
   fi
   log "config e cache locali in $BOX_DIR"
-  image_exists || build_image
+  ensure_image
   log "pronto. Avvia con: bin/oc"
 }
 
 case "${1:-}" in
-  build)
+  build | update)
     shift
     build_image "$@"
     ;;
