@@ -22,9 +22,8 @@ Repository: <https://github.com/simonerancati/opencode-containerized>
   as the host user.
 - **Optional resource limits**: CPUs, memory, ports and extra mounts can be
   configured from the command line.
-- **Automatic updates**: `bin/oc` compares the installed OpenCode version with
-  the latest published one and rebuilds the image only when a new release is
-  out, keeping the previous image if the build fails.
+- **Explicit updates**: `bin/oc update` rebuilds the image with the latest
+  OpenCode version and Debian updates. Nothing is updated automatically.
 - **Two ways to use it**: the `bin/oc` script or `docker compose`.
 
 ## Prerequisites
@@ -32,7 +31,6 @@ Repository: <https://github.com/simonerancati/opencode-containerized>
 - Docker (Docker Desktop on macOS/Windows, Docker Engine on Linux) with the
   daemon running.
 - `git`, to clone the repository.
-- `curl` or `wget`, used by `bin/oc` to check for new OpenCode versions.
 - `amd64` or `arm64` architecture.
 - A terminal with 256-color support.
 
@@ -82,7 +80,7 @@ bin/oc exec -- npm test           # ...including project tools
 bin/oc paths                      # show the workspace and local folders in use
 bin/oc init                       # create .env and local folders, build the image
 bin/oc build                      # rebuild after changing the Dockerfile
-bin/oc update                     # alias for build: fetch the latest versions now
+bin/oc update                     # alias for build: update the image now
 bin/oc help                       # help
 ```
 
@@ -197,7 +195,6 @@ Environment variables supported by `bin/oc` (equivalent to the options):
 | `OC_DOCKER_SOCKET` | `--docker-socket` | `0` | mount `/var/run/docker.sock` |
 | `WORKSPACE` | `--workspace` | `$PWD` | host folder mounted in `/workspace` |
 | `OC_BOX_DIR` | `--box-dir` | `$WORKSPACE/.opencode-box` | local folder for config/cache/tools |
-| `OC_UPDATE_INTERVAL` | – | `86400` | seconds between OpenCode version checks (`off` to disable) |
 
 ## Resource limits (CPU and memory)
 
@@ -298,34 +295,23 @@ downloaded from the `latest` endpoint. The build also runs `apt-get update` and
 `bin/oc`, every build uses `--pull` and a `CACHE_BUST` that invalidates the
 OpenCode layer, so it picks up the versions available at that moment.
 
-`bin/oc` checks once a day (86400 seconds) whether a new OpenCode version has
-been published. The check only reads the release metadata, and the image is
-rebuilt **only if the remote version differs** from the installed one; if the
-versions match, no rebuild happens. On a network or build error it keeps using
-the existing image.
-
-To force an update immediately:
+The image is never updated automatically: `bin/oc` only builds it when it does
+not exist yet. On an interactive terminal it asks for confirmation first; in
+scripts and other non-interactive contexts it builds without prompting. To apply
+OpenCode and Debian updates, run:
 
 ```bash
-bin/oc update          # alias for build: fetch the latest version now
+bin/oc update          # alias for build
 bin/oc build --no-cache
 ```
 
-To disable automatic checks:
+OpenCode may notify you when a new version is available. Updates made from
+inside the container are temporary, because the container filesystem is
+discarded when it exits: always use `bin/oc update` to keep the new version in
+the image.
 
-```bash
-OC_UPDATE_INTERVAL=off bin/oc
-```
-
-To check on every launch (useful for testing):
-
-```bash
-OC_UPDATE_INTERVAL=0 bin/oc
-```
-
-Changes to the `Dockerfile` and Debian base updates are not applied
-automatically until a new OpenCode version is released: in those cases run
-`bin/oc build`.
+Changes to the `Dockerfile` and other system packages also require `bin/oc
+build` (or `bin/oc update`).
 
 With `docker compose`, updates must be triggered manually:
 
@@ -362,5 +348,5 @@ The `bin/oc help` command lists all available options (`--cpus`, `--memory`,
 - **Strange characters/colors in the TUI** → set `TERM=xterm-256color` (already done) and use a terminal with 256-color support.
 - **Web UI / server unreachable** → networking is isolated in the container; publish the port, e.g. `bin/oc --port 4096:4096`.
 - **Local state too large / needs sharing** → use `--box-dir /shared/path` (or `OC_BOX_DIR=...`); the database in `.opencode-box/data` can grow to hundreds of MB.
-- **The image does not update by itself** → automatic rebuilds only happen when a new OpenCode version is released; for `Dockerfile` changes or Debian base updates use `bin/oc build`.
+- **The image does not update by itself** → this is expected: run `bin/oc update` to rebuild it with the latest OpenCode version and Debian updates.
 - **You want to start from scratch** → delete the project's `.opencode-box/` folder (you lose login, sessions and tools installed for that project).

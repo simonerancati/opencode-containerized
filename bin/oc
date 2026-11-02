@@ -26,17 +26,15 @@
 #
 # Variabili d'ambiente equivalenti:
 #   OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS, OC_DOCKER_SOCKET,
-#   WORKSPACE, OC_BOX_DIR, OC_UPDATE_INTERVAL
+#   WORKSPACE, OC_BOX_DIR
 #
-# L'aggiornamento automatico confronta la versione di OpenCode installata con
-# l'ultima pubblicata: l'immagine viene ricostruita solo se cambia versione.
+# L'immagine non viene aggiornata automaticamente: usa `bin/oc update` quando
+# vuoi applicare gli aggiornamenti Debian e l'ultima versione di OpenCode.
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${OC_IMAGE:-opencode-devbox:latest}"
-OC_UPDATE_INTERVAL="${OC_UPDATE_INTERVAL:-86400}"
-OC_VERSION_URL="https://opencode.ai/update/api/latest/cli/opencode/"
 WORKSPACE_ARG="${WORKSPACE:-}"
 BOX_DIR_ARG="${OC_BOX_DIR:-}"
 EXTRA_ENV_FILES=()
@@ -64,6 +62,9 @@ Comandi:
   exec -- CMD ...           esegue un comando qualsiasi nel container
   paths                     mostra workspace e cartelle di stato locali
   help                      mostra questo aiuto
+
+L'immagine non viene aggiornata automaticamente: usa "bin/oc update" per
+applicare gli aggiornamenti Debian e l'ultima versione di OpenCode.
 
 Opzioni (vanno PRIMA del comando, sovrascrivono le variabili d'ambiente):
   -c, --cpus N              limite di CPU (es. 2, 1.5)
@@ -99,9 +100,6 @@ Variabili d'ambiente:
   OC_DOCKER_SOCKET  "1" per montare /var/run/docker.sock
   WORKSPACE         cartella host montata in /workspace (default: $PWD)
   OC_BOX_DIR        cartella locale di config/cache (default: $WORKSPACE/.opencode-box)
-  OC_UPDATE_INTERVAL secondi tra un controllo della versione di OpenCode e
-                    l'altro (default: 86400, "off" per disattivare). Il rebuild
-                    avviene solo se viene pubblicata una nuova versione.
 EOF
 }
 
@@ -187,93 +185,30 @@ build_image() {
     --build-arg "GROUP_ID=$(id -g)" \
     --build-arg "CACHE_BUST=$(date +%s)" \
     -t "$IMAGE" "$@" "$ROOT_DIR"
-  # ricordiamo quando abbiamo aggiornato, per il refresh automatico
-  write_stamp
 }
 
-image_stamp() {
-  local dir="${XDG_CACHE_HOME:-$HOME/.cache}/opencode-devbox"
-  local slug
-  slug="$(printf '%s' "$IMAGE" | tr '/:' '__')"
-  printf '%s/%s.last-build' "$dir" "$slug"
-}
-
-write_stamp() {
-  local stamp
-  stamp="$(image_stamp)"
-  mkdir -p "$(dirname "$stamp")" 2>/dev/null || true
-  date +%s > "$stamp" 2>/dev/null || true
-}
-
-# Versione di OpenCode presente nell'immagine locale (es. 2.2.5).
-image_opencode_version() {
-  docker run --rm --entrypoint opencode "$IMAGE" --version 2>/dev/null \
-    | head -n 1 \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
-    | head -n 1
-}
-
-# Ultima versione pubblicata: l'endpoint restituisce solo i metadati della
-# release, quindi il controllo è leggero e non scarica il binario.
-latest_opencode_version() {
-  local raw
-  if command -v curl >/dev/null 2>&1; then
-    raw="$(curl -fsSL --max-time 15 "$OC_VERSION_URL" 2>/dev/null)" || return 1
-  elif command -v wget >/dev/null 2>&1; then
-    raw="$(wget -qO- --timeout=15 "$OC_VERSION_URL" 2>/dev/null)" || return 1
-  else
-    return 1
-  fi
-  printf '%s' "$raw" \
-    | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' \
-    | head -n 1 \
-    | sed -e 's/.*"\([^"]*\)"$/\1/'
-}
-
-should_refresh_image() {
-  local interval="$OC_UPDATE_INTERVAL" stamp last now
-  [ "$interval" = "off" ] && return 1
-  case "$interval" in '' | *[!0-9]*) return 1 ;; esac
-  stamp="$(image_stamp)"
-  [ -f "$stamp" ] || return 0
-  last="$(cat "$stamp" 2>/dev/null || printf 0)"
-  case "$last" in '' | *[!0-9]*) last=0 ;; esac
-  now="$(date +%s)"
-  [ $((now - last)) -ge "$interval" ]
+confirm_build_image() {
+  local answer
+  [ -t 0 ] || return 0
+  printf 'Image "%s" not found.\n' "$IMAGE" >&2
+  printf 'Build it now with the latest OpenCode version? [Y/n] ' >&2
+  read -r answer || return 1
+  case "$answer" in
+    "" | [yY] | [yY][eE][sS]) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 ensure_image() {
+  local assume_yes="${1:-0}"
   need_docker
-  if ! image_exists; then
-    build_image
-    return
+  image_exists && return 0
+  if [ "$assume_yes" != "1" ] && ! confirm_build_image; then
+    printf 'Aborted. Run "bin/oc build" when you are ready.\n' >&2
+    exit 1
   fi
-  should_refresh_image || return 0
-
-  log "controllo nuova versione di OpenCode (intervallo ${OC_UPDATE_INTERVAL}s)"
-  local current latest
-  current="$(image_opencode_version || true)"
-  latest="$(latest_opencode_version || true)"
-  # segniamo il controllo anche in caso di errore, per non ripeterlo a ogni avvio
-  write_stamp
-
-  if [ -z "$latest" ]; then
-    log "avviso: impossibile controllare l'ultima versione di OpenCode, uso l'immagine esistente"
-    return 0
-  fi
-  if [ -z "$current" ]; then
-    log "avviso: versione di OpenCode dell'immagine non rilevata, uso l'immagine esistente"
-    return 0
-  fi
-  if [ "$current" = "$latest" ]; then
-    log "OpenCode già aggiornato (versione $current)"
-    return 0
-  fi
-
-  log "nuova versione di OpenCode: $current → $latest, ricostruisco l'immagine"
-  if ! build_image; then
-    log "avviso: aggiornamento non riuscito, uso l'immagine esistente ($current)"
-  fi
+  build_image
+  log "suggerimento: per aggiornare l'immagine usa \"bin/oc update\""
 }
 
 ensure_dirs() {
@@ -357,7 +292,7 @@ EOF
     log "creato $ROOT_DIR/.env"
   fi
   log "config e cache locali in $BOX_DIR"
-  ensure_image
+  ensure_image 1
   log "pronto. Avvia con: bin/oc"
 }
 
