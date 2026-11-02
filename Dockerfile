@@ -8,7 +8,7 @@
 # `npm -g`/`pipx` dopo aver installato il relativo runtime).
 #
 # Le installazioni fatte in ~/.local sopravvivono ai riavvii perché la cartella
-# è montata dall'host (vedi bin/oc e compose.yaml); i pacchetti apt invece
+# è montata dall'host (vedi oc e compose.yaml); i pacchetti apt invece
 # valgono solo per la sessione corrente.
 #
 # L'utente interno viene creato con UID/GID dell'host (build args) così i file

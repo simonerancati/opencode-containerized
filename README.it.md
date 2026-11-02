@@ -22,10 +22,10 @@ Repository: <https://github.com/simonerancati/opencode-containerized>
   UID/GID dell'host.
 - **Limiti di risorse opzionali**: CPU, memoria, porte e mount aggiuntivi
   configurabili da riga di comando.
-- **Aggiornamento esplicito**: `bin/oc update` ricostruisce l'immagine con
+- **Aggiornamento esplicito**: `oc update` ricostruisce l'immagine con
   l'ultima versione di OpenCode e gli aggiornamenti Debian. Nulla viene
   aggiornato automaticamente.
-- **Due modi d'uso**: lo script `bin/oc` oppure `docker compose`.
+- **Due modi d'uso**: lo script `oc` oppure `docker compose`.
 
 ## Prerequisiti
 
@@ -40,7 +40,7 @@ Repository: <https://github.com/simonerancati/opencode-containerized>
 ```bash
 git clone https://github.com/simonerancati/opencode-containerized.git opencode-devbox
 cd opencode-devbox
-chmod +x bin/oc          # se il bit eseguibile non è arrivato con il clone
+export PATH="$PWD/bin:$PATH"   # aggiungilo a ~/.bashrc o ~/.zshrc per renderlo permanente
 ```
 
 ## Avvio rapido
@@ -50,47 +50,39 @@ Dalla cartella del progetto su cui vuoi lavorare:
 ```bash
 cd /percorso/del/tuo/progetto
 
-/percorso/del/opencode-devbox/bin/oc init   # crea .env e .opencode-box, builda l'immagine
-/percorso/del/opencode-devbox/bin/oc        # avvia OpenCode sulla cartella corrente
-```
-
-In alternativa, aggiungi `bin/oc` al `PATH` (o crea un alias) e usa `oc` da
-qualsiasi progetto:
-
-```bash
-oc init
-oc
+oc init   # crea .env e .opencode-box, builda l'immagine
+oc        # avvia OpenCode sulla cartella corrente
 ```
 
 Al primo avvio, dentro OpenCode, usa `/connect` per accedere a un provider. Le
 credenziali vengono salvate in `.opencode-box/data` della cartella del progetto,
 quindi restano disponibili per i container successivi lanciati da lì.
 
-`bin/oc init` crea anche il file `.env` nella root di questo repository, se non
-esiste già. Quel file contiene le impostazioni usate da `bin/oc` e da
+`oc init` crea anche il file `.env` nella root di questo repository, se non
+esiste già. Quel file contiene le impostazioni usate da `oc` e da
 `docker compose` (vedi [API key e variabili](#api-key-e-variabili)).
 
 ## Comandi
 
 ```bash
-bin/oc                            # TUI di OpenCode (monta $PWD in /workspace)
-bin/oc run "spiega questo repo"   # argomenti passati a opencode
-bin/oc shell                      # bash interattiva nel container
-bin/oc exec -- git status         # esegue un comando qualsiasi
-bin/oc exec -- npm test           # ...anche tool del progetto
-bin/oc paths                      # mostra workspace e cartelle locali usate
-bin/oc init                       # crea .env e cartelle locali, builda l'immagine
-bin/oc build                      # rebuild dopo aver modificato il Dockerfile
-bin/oc update                     # alias di build: aggiorna subito l'immagine
-bin/oc help                       # aiuto
+oc                            # TUI di OpenCode (monta $PWD in /workspace)
+oc run "spiega questo repo"   # argomenti passati a opencode
+oc shell                      # bash interattiva nel container
+oc exec -- git status         # esegue un comando qualsiasi
+oc exec -- npm test           # ...anche tool del progetto
+oc paths                      # mostra workspace e cartelle locali usate
+oc init                       # crea .env e cartelle locali, builda l'immagine
+oc build                      # rebuild dopo aver modificato il Dockerfile
+oc update                     # alias di build: aggiorna subito l'immagine
+oc help                       # aiuto
 ```
 
 Per lavorare su un'altra cartella senza cambiare directory:
 
 ```bash
-bin/oc --workspace ~/progetti/mio-progetto
+oc --workspace ~/progetti/mio-progetto
 # oppure
-WORKSPACE=~/progetti/mio-progetto bin/oc
+WORKSPACE=~/progetti/mio-progetto oc
 ```
 
 ## Opzioni
@@ -117,17 +109,17 @@ Ogni opzione che accetta un valore ha anche la forma `--nome=valore`.
 Esempi:
 
 ```bash
-bin/oc -c 2 -m 4g                     # TUI con 2 CPU e 4 GB di RAM
-bin/oc --cpus 0.5 --memory 1g shell   # limiti anche per la shell
-bin/oc --port 4096:4096               # pubblica la porta della Web UI
-bin/oc --mount ~/dataset:/dataset:ro  # dati extra in sola lettura
-bin/oc --workspace ~/altro-progetto   # lavora su un'altra cartella
-bin/oc --box-dir ~/.cache/oc-box      # stato fuori dal progetto
-bin/oc -- --server http://localhost:4096   # flag passati direttamente a opencode
+oc -c 2 -m 4g                     # TUI con 2 CPU e 4 GB di RAM
+oc --cpus 0.5 --memory 1g shell   # limiti anche per la shell
+oc --port 4096:4096               # pubblica la porta della Web UI
+oc --mount ~/dataset:/dataset:ro  # dati extra in sola lettura
+oc --workspace ~/altro-progetto   # lavora su un'altra cartella
+oc --box-dir ~/.cache/oc-box      # stato fuori dal progetto
+oc -- --server http://localhost:4096   # flag passati direttamente a opencode
 ```
 
-Il parser si ferma al primo argomento che non è un'opzione di `bin/oc`: da lì in
-poi tutto viene passato a `opencode`. Quindi anche `bin/oc --server ...`
+Il parser si ferma al primo argomento che non è un'opzione di `oc`: da lì in
+poi tutto viene passato a `opencode`. Quindi anche `oc --server ...`
 funziona; usa `--` quando vuoi essere esplicito.
 
 ## Dove finiscono i file
@@ -146,8 +138,8 @@ la cartella locale scelta con `--box-dir`/`OC_BOX_DIR` (default:
 | `$BOX_DIR/data` | `/home/dev/.local/share/opencode` | login, sessioni, database |
 | `$BOX_DIR/state` | `/home/dev/.local/state/opencode` | stato e log del servizio |
 | `$BOX_DIR/cache` | `/home/dev/.cache/opencode` | cache |
-| `~/.gitconfig`, `~/.ssh` | idem, **sola lettura** | se esistono (solo con `bin/oc`) |
-| `$SSH_AUTH_SOCK` | `/tmp/ssh-agent.sock` | inoltro dell'agent SSH (solo con `bin/oc`) |
+| `~/.gitconfig`, `~/.ssh` | idem, **sola lettura** | se esistono (solo con `oc`) |
+| `$SSH_AUTH_SOCK` | `/tmp/ssh-agent.sock` | inoltro dell'agent SSH (solo con `oc`) |
 
 Ogni progetto ha quindi il suo OpenCode isolato: l'installazione dell'host non
 viene toccata. `.opencode-box/` viene creata al primo avvio con dentro un
@@ -157,9 +149,9 @@ Se preferisci tenere lo stato altrove (per esempio perché il database può
 crescere fino a centinaia di MB):
 
 ```bash
-bin/oc --box-dir ~/.local/state/opencode-box
+oc --box-dir ~/.local/state/opencode-box
 # oppure
-OC_BOX_DIR=~/.local/state/opencode-box bin/oc
+OC_BOX_DIR=~/.local/state/opencode-box oc
 ```
 
 Per condividere il login tra più progetti, copia `.opencode-box/data` da un
@@ -174,7 +166,7 @@ Se il file non esiste ancora, puoi partire dal modello:
 cp .env.example .env
 ```
 
-Se invece `bin/oc init` lo ha già creato, aggiungi le chiavi a quel file. Per
+Se invece `oc init` lo ha già creato, aggiungi le chiavi a quel file. Per
 esempio:
 
 ```bash
@@ -183,10 +175,10 @@ OPENAI_API_KEY=sk-...
 OPENROUTER_API_KEY=sk-or-...
 ```
 
-`bin/oc` passa automaticamente quel file al container, quindi le chiavi sono
-disponibili sia nella TUI sia in `bin/oc shell`. Anche `docker compose` lo legge.
+`oc` passa automaticamente quel file al container, quindi le chiavi sono
+disponibili sia nella TUI sia in `oc shell`. Anche `docker compose` lo legge.
 
-Variabili d'ambiente supportate da `bin/oc` (equivalenti alle opzioni):
+Variabili d'ambiente supportate da `oc` (equivalenti alle opzioni):
 
 | Variabile | Opzione | Default | Significato |
 | --- | --- | --- | --- |
@@ -204,9 +196,9 @@ Di default il container può usare tutte le risorse dell'host. Per limitarlo, us
 `--cpus` e `--memory` (oppure le variabili `OC_CPUS` / `OC_MEMORY`):
 
 ```bash
-bin/oc --cpus 2 --memory 4g               # TUI con 2 CPU e 4 GB di RAM
-bin/oc -c 1 -m 1g exec -- npm test        # vale per qualsiasi sottocomando
-OC_CPUS=2 OC_MEMORY=4g bin/oc             # stesso effetto via ambiente
+oc --cpus 2 --memory 4g               # TUI con 2 CPU e 4 GB di RAM
+oc -c 1 -m 1g exec -- npm test        # vale per qualsiasi sottocomando
+OC_CPUS=2 OC_MEMORY=4g oc             # stesso effetto via ambiente
 ```
 
 I valori sono quelli accettati da `docker run --cpus` / `--memory`: CPU come
@@ -226,7 +218,7 @@ e valgono per `docker compose run --rm devbox`.
 
 OpenCode può installare ciò che gli serve direttamente nel container: basta
 chiederglielo nel prompt (per esempio «installa ripgrep e jq e usa jq per
-filtrare questo JSON»), oppure farlo a mano da `bin/oc shell`:
+filtrare questo JSON»), oppure farlo a mano da `oc shell`:
 
 ```bash
 # dentro il container
@@ -248,13 +240,13 @@ Cosa sopravvive alla chiusura del container:
 I pacchetti installati in `~/.local` restano, ma il runtime che li esegue
 (per esempio `node` o `python`) va reinstallato se era arrivato via `apt`. Per
 avere stabilmente un pacchetto di sistema, aggiungilo al `Dockerfile` (sezione
-*base essenziale*) e ricostruisci con `bin/oc build`.
+*base essenziale*) e ricostruisci con `oc build`.
 
 ## Alternativa con docker compose
 
 ```bash
 cp .env.example .env       # imposta WORKSPACE, USER_ID e GROUP_ID corretti
-bin/oc init                # crea le cartelle locali (.opencode-box)
+oc init                # crea le cartelle locali (.opencode-box)
 docker compose build
 docker compose run --rm devbox            # avvia opencode
 docker compose run --rm devbox bash       # shell
@@ -264,7 +256,7 @@ docker compose run --rm devbox git status # comando
 Compose usa `WORKSPACE` dal `.env` come cartella montata in `/workspace` e come
 base per `.opencode-box/`; `OC_CPUS` e `OC_MEMORY` nel `.env` applicano i limiti
 di risorse. Imposta `WORKSPACE` al percorso del progetto su cui vuoi lavorare
-(`.` se il progetto è questo repository). A differenza di `bin/oc`, la
+(`.` se il progetto è questo repository). A differenza di `oc`, la
 configurazione compose non monta `~/.gitconfig`, `~/.ssh` né l'agent SSH: se
 servono, aggiungi i volumi in `compose.yaml`.
 
@@ -273,13 +265,13 @@ servono, aggiungi i volumi in `compose.yaml`.
 Per usare `docker`/`docker compose` dal container serve il socket dell'host:
 
 ```bash
-bin/oc --docker-socket shell     # equivalente a OC_DOCKER_SOCKET=1 bin/oc shell
+oc --docker-socket shell     # equivalente a OC_DOCKER_SOCKET=1 oc shell
 ```
 
 Il socket dà al container i privilegi di root sull'host: usalo solo se ti serve
 davvero. La CLI `docker` non è inclusa nell'immagine; installala nella sessione
 con `sudo apt-get install -y docker.io` (o aggiungila al `Dockerfile` se ti
-serve sempre) e ricostruisci con `bin/oc build`.
+serve sempre) e ricostruisci con `oc build`.
 
 ## Personalizzare e aggiornare l'immagine
 
@@ -287,32 +279,32 @@ Aggiungi i pacchetti che ti servono nel `Dockerfile` (sezione *base essenziale*)
 poi ricostruisci:
 
 ```bash
-bin/oc build --no-cache
+oc build --no-cache
 ```
 
 La base è l'ultima `debian:stable-slim` e OpenCode è il binario standalone
 scaricato dall'endpoint `latest`. La build esegue anche `apt-get update` e
 `apt-get upgrade`, quindi applica gli aggiornamenti disponibili della base
-Debian. Con `bin/oc`, ogni build usa `--pull` e un `CACHE_BUST` che invalida il
+Debian. Con `oc`, ogni build usa `--pull` e un `CACHE_BUST` che invalida il
 layer di OpenCode, così prende le versioni disponibili in quel momento.
 
-L'immagine non viene mai aggiornata automaticamente: `bin/oc` la costruisce solo
+L'immagine non viene mai aggiornata automaticamente: `oc` la costruisce solo
 se non esiste. Su un terminale interattivo chiede conferma prima; in script e
 contesti non interattivi la costruisce senza chiedere. Per applicare gli
 aggiornamenti di OpenCode e Debian:
 
 ```bash
-bin/oc update          # alias di build
-bin/oc build --no-cache
+oc update          # alias di build
+oc build --no-cache
 ```
 
 OpenCode può notificare quando è disponibile una nuova versione. Gli
 aggiornamenti fatti dentro il container sono temporanei, perché il filesystem
-del container viene scartato all'uscita: usa sempre `bin/oc update` per mantenere
+del container viene scartato all'uscita: usa sempre `oc update` per mantenere
 la nuova versione nell'immagine.
 
 Anche le modifiche al `Dockerfile` e ai pacchetti di sistema richiedono
-`bin/oc build` (o `bin/oc update`).
+`oc build` (o `oc update`).
 
 Con `docker compose` l'aggiornamento va forzato a mano:
 
@@ -324,7 +316,7 @@ docker compose build --pull --no-cache
 a una nuova release del sistema operativo. Per una base riproducibile, sostituisci
 il `FROM` con la codename esplicita, ad esempio `debian:trixie-slim`.
 
-Il comando `bin/oc help` elenca tutte le opzioni disponibili (`--cpus`,
+Il comando `oc help` elenca tutte le opzioni disponibili (`--cpus`,
 `--memory`, `--port`, `--mount`, `--workspace`, `--box-dir`, `--docker-arg`,
 `--env-file`, `--docker-socket`, …).
 
@@ -332,7 +324,7 @@ Il comando `bin/oc help` elenca tutte le opzioni disponibili (`--cpus`,
 
 ```text
 .
-├── bin/oc            # wrapper: build, avvio, shell, exec, path
+├── bin/              # contiene il wrapper oc: build, avvio, shell, exec, path
 ├── Dockerfile        # immagine Debian slim + OpenCode standalone
 ├── compose.yaml      # alternativa con Docker Compose
 ├── .env.example      # modello per UID/GID, workspace e API key
@@ -342,12 +334,12 @@ Il comando `bin/oc help` elenca tutte le opzioni disponibili (`--cpus`,
 
 ## Note e risoluzione problemi
 
-- **Docker non risponde** → avvia Docker Desktop (o il daemon): `bin/oc` controlla e te lo segnala.
-- **File di proprietà sbagliata (Linux)** → ricostruisci con gli UID corretti. Con `bin/oc`, `bin/oc build` usa automaticamente `id -u`/`id -g` dell'host; con compose imposta `USER_ID` e `GROUP_ID` nel `.env`.
+- **Docker non risponde** → avvia Docker Desktop (o il daemon): `oc` controlla e te lo segnala.
+- **File di proprietà sbagliata (Linux)** → ricostruisci con gli UID corretti. Con `oc`, `oc build` usa automaticamente `id -u`/`id -g` dell'host; con compose imposta `USER_ID` e `GROUP_ID` nel `.env`.
 - **Un tool «sparisce» dopo il riavvio** → era un pacchetto apt: installalo nel `Dockerfile` o reinstalla nella sessione. Quelli in `~/.local` (npm/pipx) restano.
-- **Il container consuma troppa RAM/CPU** → usa `bin/oc --cpus 2 --memory 4g` (o `OC_CPUS`/`OC_MEMORY`, vedi [Limiti di risorse](#limiti-di-risorse-cpu-e-memoria)).
+- **Il container consuma troppa RAM/CPU** → usa `oc --cpus 2 --memory 4g` (o `OC_CPUS`/`OC_MEMORY`, vedi [Limiti di risorse](#limiti-di-risorse-cpu-e-memoria)).
 - **Caratteri/colori strani nella TUI** → imposta `TERM=xterm-256color` (già fatto) e usa un terminale con supporto 256 colori.
-- **Web UI / server non raggiungibile** → la rete è isolata nel container; pubblica la porta, es. `bin/oc --port 4096:4096`.
+- **Web UI / server non raggiungibile** → la rete è isolata nel container; pubblica la porta, es. `oc --port 4096:4096`.
 - **Stato locale troppo grande / da condividere** → usa `--box-dir /percorso/condiviso` (o `OC_BOX_DIR=...`); il database in `.opencode-box/data` può arrivare a centinaia di MB.
-- **L'immagine non si aggiorna da sola** → è previsto: esegui `bin/oc update` per ricostruirla con l'ultima versione di OpenCode e gli aggiornamenti Debian.
+- **L'immagine non si aggiorna da sola** → è previsto: esegui `oc update` per ricostruirla con l'ultima versione di OpenCode e gli aggiornamenti Debian.
 - **Vuoi ripartire da zero** → cancella `.opencode-box/` del progetto (perdi login, sessioni e tool installati di quel progetto).

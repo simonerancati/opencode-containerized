@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
 #
-# Wrapper per eseguire OpenCode (e altri comandi) in un container Docker.
+# Wrapper for running OpenCode (and other commands) in a Docker container.
 #
-#   bin/oc                              # TUI di OpenCode sulla cartella corrente
-#   bin/oc init                         # crea .env, cartelle locali e builda l'immagine
-#   bin/oc build [--no-cache]           # (ri)builda l'immagine con le ultime versioni
-#   bin/oc update                       # alias di build
-#   bin/oc shell                        # bash interattiva nel container
-#   bin/oc exec -- CMD ...              # esegue un comando qualsiasi nel container
-#   bin/oc paths                        # mostra i percorsi usati
-#   bin/oc help                         # aiuto
+#   oc                                  # OpenCode TUI in the current folder
+#   oc init                             # create .env, local folders and build the image
+#   oc build [--no-cache]               # (re)build the image with the latest versions
+#   oc update                           # alias for build
+#   oc shell                            # interactive bash inside the container
+#   oc exec -- CMD ...                  # run any command inside the container
+#   oc paths                            # show the paths in use
+#   oc help                             # help
 #
-# Opzioni (vanno prima del comando e sovrascrivono le variabili d'ambiente):
-#   -c, --cpus N            limite di CPU (es. 2, 0.5)
-#   -m, --memory SIZE       limite di memoria (es. 4g, 512m)
-#       --image NAME        immagine da usare
-#       --workspace DIR     cartella host montata in /workspace
-#       --box-dir DIR       cartella locale per config/cache/tool
-#   -p, --port SPEC         pubblica una porta (es. 4096:4096), ripetibile
-#   -v, --mount SPEC        bind mount extra, ripetibile
-#       --docker-arg ARG    argomento extra per docker run, ripetibile
-#       --env-file FILE     file di variabili aggiuntivo, ripetibile
-#       --docker-socket     monta /var/run/docker.sock
-#       --no-docker-socket  non montarlo (default)
+# Options (they go before the command and override environment variables):
+#   -c, --cpus N            CPU limit (e.g. 2, 0.5)
+#   -m, --memory SIZE       memory limit (e.g. 4g, 512m)
+#       --image NAME        image to use
+#       --workspace DIR     host folder mounted in /workspace
+#       --box-dir DIR       local folder for config/cache/tools
+#   -p, --port SPEC         publish a port (e.g. 4096:4096), repeatable
+#   -v, --mount SPEC        extra bind mount, repeatable
+#       --docker-arg ARG    extra argument for docker run, repeatable
+#       --env-file FILE     extra environment file, repeatable
+#       --docker-socket     mount /var/run/docker.sock
+#       --no-docker-socket  do not mount it (default)
 #
-# Variabili d'ambiente equivalenti:
+# Equivalent environment variables:
 #   OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS, OC_DOCKER_SOCKET,
 #   WORKSPACE, OC_BOX_DIR
 #
-# L'immagine non viene aggiornata automaticamente: usa `bin/oc update` quando
-# vuoi applicare gli aggiornamenti Debian e l'ultima versione di OpenCode.
+# The image is never updated automatically: use `oc update` when you want to
+# apply Debian updates and the latest OpenCode version.
 
 set -euo pipefail
 
@@ -40,74 +40,74 @@ BOX_DIR_ARG="${OC_BOX_DIR:-}"
 EXTRA_ENV_FILES=()
 EXTRA_DOCKER_ARGS=()
 
-# OC_DOCKER_ARGS è una stringa con più argomenti: la scompattiamo in un array
+# OC_DOCKER_ARGS is a string with multiple arguments: split it into an array.
 if [ -n "${OC_DOCKER_ARGS:-}" ]; then
   read -r -a EXTRA_DOCKER_ARGS <<< "$OC_DOCKER_ARGS"
 fi
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-die() { printf '\033[1;31merrore:\033[0m %s\n' "$*" >&2; exit 1; }
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-Uso: bin/oc [opzioni] [comando] [argomenti...]
+Usage: oc [options] [command] [arguments...]
 
-Comandi:
-  (nessuno)                 avvia la TUI di OpenCode nel container
-  <argomenti opencode>      passati a opencode (es. "bin/oc run 'spiega il repo'")
-  init                      crea .env, le cartelle locali e builda l'immagine
-  build [--no-cache]        (ri)builda l'immagine con le ultime versioni
-  update                    alias di build: aggiorna base e OpenCode
-  shell [argomenti bash]    apre una bash interattiva nel container
-  exec -- CMD ...           esegue un comando qualsiasi nel container
-  paths                     mostra workspace e cartelle di stato locali
-  help                      mostra questo aiuto
+Commands:
+  (none)                    start the OpenCode TUI in the container
+  <opencode arguments>      passed to opencode (e.g. "oc run 'explain the repo'")
+  init                      create .env, local folders and build the image
+  build [--no-cache]        (re)build the image with the latest versions
+  update                    alias for build: update base and OpenCode
+  shell [bash arguments]    open an interactive bash inside the container
+  exec -- CMD ...           run any command inside the container
+  paths                     show the workspace and local state folders
+  help                      show this help
 
-L'immagine non viene aggiornata automaticamente: usa "bin/oc update" per
-applicare gli aggiornamenti Debian e l'ultima versione di OpenCode.
+The image is never updated automatically: use "oc update" to apply Debian
+updates and the latest OpenCode version.
 
-Opzioni (vanno PRIMA del comando, sovrascrivono le variabili d'ambiente):
-  -c, --cpus N              limite di CPU (es. 2, 1.5)
-  -m, --memory SIZE         limite di memoria (es. 4g, 512m)
-      --image NAME          nome/tag dell'immagine
-      --workspace DIR       cartella host montata in /workspace
-      --box-dir DIR         cartella locale per config/cache/tool
-  -p, --port SPEC           pubblica una porta (es. 4096:4096), ripetibile
-  -v, --mount SPEC          bind mount extra (es. ~/dati:/dati:ro), ripetibile
-      --docker-arg ARG      argomento extra per docker run, ripetibile
-      --env-file FILE       file di variabili aggiuntivo, ripetibile
-      --docker-socket       monta /var/run/docker.sock
-      --no-docker-socket    non montarlo (default)
-  -h, --help                mostra questo aiuto
-  --                        tutto ciò che segue viene passato a opencode
+Options (they go BEFORE the command and override environment variables):
+  -c, --cpus N              CPU limit (e.g. 2, 1.5)
+  -m, --memory SIZE         memory limit (e.g. 4g, 512m)
+      --image NAME          image name/tag
+      --workspace DIR       host folder mounted in /workspace
+      --box-dir DIR         local folder for config/cache/tools
+  -p, --port SPEC           publish a port (e.g. 4096:4096), repeatable
+  -v, --mount SPEC          extra bind mount (e.g. ~/data:/data:ro), repeatable
+      --docker-arg ARG      extra argument for docker run, repeatable
+      --env-file FILE       extra environment file, repeatable
+      --docker-socket       mount /var/run/docker.sock
+      --no-docker-socket    do not mount it (default)
+  -h, --help                show this help
+  --                        everything after it is passed to opencode
 
-Esempi:
-  bin/oc --cpus 2 --memory 4g
-  bin/oc -c 1 -m 2g shell
-  bin/oc --port 4096:4096
-  bin/oc --mount ~/dataset:/dataset:ro
-  bin/oc -- --server http://localhost:4096
+Examples:
+  oc --cpus 2 --memory 4g
+  oc -c 1 -m 2g shell
+  oc --port 4096:4096
+  oc --mount ~/dataset:/dataset:ro
+  oc -- --server http://localhost:4096
 
-L'immagine contiene solo OpenCode: gli altri tool si installano dal container
-(sudo apt-get install ..., npm install -g ... dopo aver installato nodejs/npm,
-pipx install ...).
+The image contains only OpenCode: other tools are installed from inside the
+container (sudo apt-get install ..., npm install -g ... after installing
+nodejs/npm, pipx install ...).
 
-Variabili d'ambiente:
-  OC_IMAGE          nome/tag immagine        (default: opencode-devbox:latest)
-  OC_CPUS           limite di CPU            (es. OC_CPUS=2)
-  OC_MEMORY         limite di memoria        (es. OC_MEMORY=4g)
-  OC_DOCKER_ARGS    argomenti extra per docker run (es. "-p 4096:4096")
-  OC_DOCKER_SOCKET  "1" per montare /var/run/docker.sock
-  WORKSPACE         cartella host montata in /workspace (default: $PWD)
-  OC_BOX_DIR        cartella locale di config/cache (default: $WORKSPACE/.opencode-box)
+Environment variables:
+  OC_IMAGE          image name/tag           (default: opencode-devbox:latest)
+  OC_CPUS           CPU limit                (e.g. OC_CPUS=2)
+  OC_MEMORY         memory limit             (e.g. OC_MEMORY=4g)
+  OC_DOCKER_ARGS    extra arguments for docker run (e.g. "-p 4096:4096")
+  OC_DOCKER_SOCKET  "1" to mount /var/run/docker.sock
+  WORKSPACE         host folder mounted in /workspace (default: $PWD)
+  OC_BOX_DIR        local config/cache folder (default: $WORKSPACE/.opencode-box)
 EOF
 }
 
 need_value() {
-  [ "$#" -ge 2 ] && [ -n "$2" ] || die "l'opzione $1 richiede un valore"
+  [ "$#" -ge 2 ] && [ -n "$2" ] || die "option $1 requires a value"
 }
 
-# Consuma le opzioni fino al primo argomento che non è un'opzione di bin/oc.
+# Consume options up to the first argument that is not an oc option.
 parse_opts() {
   local start=$#
   while [ "$#" -gt 0 ]; do
@@ -135,7 +135,7 @@ parse_opts() {
       -h | --help) usage; exit 0 ;;
       --) shift; break ;;
       *)
-        # non è un'opzione di bin/oc: da qui in poi è roba di opencode
+        # not an oc option: from here on it belongs to opencode
         break
         ;;
     esac
@@ -159,8 +159,8 @@ abspath() {
 WORKSPACE="$(abspath "$WORKSPACE")"
 BOX_DIR="$(abspath "$BOX_DIR")"
 
-# Config, dati, stato e cache vivono nella cartella locale del progetto,
-# così ogni progetto ha il suo OpenCode isolato (e non tocca ~/.config).
+# Config, data, state and cache live in the project's local folder, so every
+# project has its own isolated OpenCode (and does not touch ~/.config).
 CONFIG_DIR="$BOX_DIR/config"
 DATA_DIR="$BOX_DIR/data"
 STATE_DIR="$BOX_DIR/state"
@@ -168,8 +168,8 @@ CACHE_DIR="$BOX_DIR/cache"
 LOCAL_DIR="$BOX_DIR/local"
 
 need_docker() {
-  command -v docker >/dev/null 2>&1 || die "docker non trovato nel PATH"
-  docker info >/dev/null 2>&1 || die "il daemon Docker non risponde: avvia Docker Desktop e riprova"
+  command -v docker >/dev/null 2>&1 || die "docker not found in PATH"
+  docker info >/dev/null 2>&1 || die "the Docker daemon is not responding: start Docker Desktop and try again"
 }
 
 image_exists() {
@@ -178,7 +178,7 @@ image_exists() {
 
 build_image() {
   need_docker
-  log "build immagine $IMAGE"
+  log "building image $IMAGE"
   docker build \
     --pull \
     --build-arg "USER_ID=$(id -u)" \
@@ -204,29 +204,29 @@ ensure_image() {
   need_docker
   image_exists && return 0
   if [ "$assume_yes" != "1" ] && ! confirm_build_image; then
-    printf 'Aborted. Run "bin/oc build" when you are ready.\n' >&2
+    printf 'Aborted. Run "oc build" when you are ready.\n' >&2
     exit 1
   fi
   build_image
-  log "suggerimento: per aggiornare l'immagine usa \"bin/oc update\""
+  log "hint: to update the image run \"oc update\""
 }
 
 ensure_dirs() {
-  # ~/.local/share e ~/.local/state sono mount point annidati sotto ~/.local:
-  # crearli qui evita che Docker li crei come root nella cartella locale.
+  # ~/.local/share and ~/.local/state are nested mount points under ~/.local:
+  # creating them here prevents Docker from creating them as root in the local folder.
   mkdir -p "$WORKSPACE" "$CONFIG_DIR" "$DATA_DIR" "$STATE_DIR" "$CACHE_DIR" \
     "$LOCAL_DIR/bin" "$LOCAL_DIR/lib" "$LOCAL_DIR/share" "$LOCAL_DIR/state"
-  # così la cartella di stato locale non compare nel repo dell'utente
+  # keep the local state folder out of the user's repository
   [ -f "$BOX_DIR/.gitignore" ] || printf '*\n' > "$BOX_DIR/.gitignore"
 }
 
 print_paths() {
-  printf 'workspace : %s  (nel container: /workspace)\n' "$WORKSPACE"
+  printf 'workspace : %s  (in container: /workspace)\n' "$WORKSPACE"
   printf 'config    : %s\n' "$CONFIG_DIR"
-  printf 'dati      : %s\n' "$DATA_DIR"
-  printf 'stato     : %s\n' "$STATE_DIR"
+  printf 'data      : %s\n' "$DATA_DIR"
+  printf 'state     : %s\n' "$STATE_DIR"
   printf 'cache     : %s\n' "$CACHE_DIR"
-  printf 'tool      : %s  (nel container: ~/.local)\n' "$LOCAL_DIR"
+  printf 'tools     : %s  (in container: ~/.local)\n' "$LOCAL_DIR"
 }
 
 run_in_container() {
@@ -254,11 +254,11 @@ run_in_container() {
   done
   [ -t 0 ] && tty=(-t)
 
-  # git/ssh dell'host (sola lettura) per commit firmati e push senza ricopiare chiavi
+  # host git/ssh (read-only) for signed commits and pushes without copying keys
   [ -f "$HOME/.gitconfig" ] && mounts+=(-v "$HOME/.gitconfig:/home/dev/.gitconfig:ro")
   [ -d "$HOME/.ssh" ] && mounts+=(-v "$HOME/.ssh:/home/dev/.ssh:ro")
 
-  # inoltro dell'agent SSH (utile su macOS/Linux)
+  # SSH agent forwarding (useful on macOS/Linux)
   if [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "${SSH_AUTH_SOCK}" ]; then
     mounts+=(-v "$SSH_AUTH_SOCK:/tmp/ssh-agent.sock")
     envs+=(-e "SSH_AUTH_SOCK=/tmp/ssh-agent.sock")
@@ -281,19 +281,19 @@ init() {
   need_docker
   ensure_dirs
   if [ -f "$ROOT_DIR/.env" ]; then
-    log ".env già presente, lo lascio invariato"
+    log ".env already exists, leaving it unchanged"
   else
     cat > "$ROOT_DIR/.env" <<EOF
-# Generato da bin/oc init — modificalo se serve.
+# Generated by oc init — edit it if needed.
 USER_ID=$(id -u)
 GROUP_ID=$(id -g)
 WORKSPACE=$WORKSPACE
 EOF
-    log "creato $ROOT_DIR/.env"
+    log "created $ROOT_DIR/.env"
   fi
-  log "config e cache locali in $BOX_DIR"
+  log "local config and cache in $BOX_DIR"
   ensure_image 1
-  log "pronto. Avvia con: bin/oc"
+  log "ready. Start with: oc"
 }
 
 case "${1:-}" in
@@ -314,7 +314,7 @@ case "${1:-}" in
   exec)
     shift
     [ "${1:-}" = "--" ] && shift
-    [ "$#" -gt 0 ] || die "uso: bin/oc exec -- <comando> [argomenti...]"
+    [ "$#" -gt 0 ] || die "usage: oc exec -- <command> [arguments...]"
     ensure_image
     ensure_dirs
     run_in_container "$@"
