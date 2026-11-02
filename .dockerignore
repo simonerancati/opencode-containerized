@@ -5,5 +5,6 @@
 .opencode-box
 workspace
 README.md
+README.it.md
 compose.yaml
 bin

@@ -39,11 +39,15 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/home/${USER_NAME}/.local/bin:$PATH
 
 # ------------------------------------------------------------ base essenziale
+# apt-get upgrade: applica gli aggiornamenti della base Debian disponibili al
+# momento della build (il layer viene rifatto quando cambia la base o si usa
+# --no-cache).
 # curl + ca-certificates: per scaricare/installare qualsiasi cosa.
 # git + openssh-client: per lavorare su repository e push via SSH.
 # sudo: permette a OpenCode di installare pacchetti di sistema quando servono.
 # tar: per estrarre il binario standalone di OpenCode.
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git openssh-client sudo tar \
  && rm -rf /var/lib/apt/lists/*
