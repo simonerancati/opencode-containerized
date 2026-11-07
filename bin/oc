@@ -18,6 +18,7 @@
 #       --workspace DIR     host folder mounted in /workspace
 #       --box-dir DIR       local folder for config/cache/tools
 #   -p, --port SPEC         publish a port (e.g. 4096:4096), repeatable
+#       --network NAME      Docker network to join (default: Docker bridge)
 #   -v, --mount SPEC        extra bind mount, repeatable
 #       --docker-arg ARG    extra argument for docker run, repeatable
 #       --env-file FILE     extra environment file, repeatable
@@ -26,7 +27,7 @@
 #
 # Equivalent environment variables:
 #   OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS, OC_DOCKER_SOCKET,
-#   WORKSPACE, OC_BOX_DIR
+#   OC_NETWORK, WORKSPACE, OC_BOX_DIR
 #
 # The image is never updated automatically: use `oc update` when you want to
 # apply Debian updates and the latest OpenCode version.
@@ -37,6 +38,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${OC_IMAGE:-opencode-devbox:latest}"
 WORKSPACE_ARG="${WORKSPACE:-}"
 BOX_DIR_ARG="${OC_BOX_DIR:-}"
+DOCKER_NETWORK="${OC_NETWORK:-}"
 EXTRA_ENV_FILES=()
 EXTRA_DOCKER_ARGS=()
 
@@ -73,6 +75,7 @@ Options (they go BEFORE the command and override environment variables):
       --workspace DIR       host folder mounted in /workspace
       --box-dir DIR         local folder for config/cache/tools
   -p, --port SPEC           publish a port (e.g. 4096:4096), repeatable
+      --network NAME        Docker network to join (default: Docker bridge)
   -v, --mount SPEC          extra bind mount (e.g. ~/data:/data:ro), repeatable
       --docker-arg ARG      extra argument for docker run, repeatable
       --env-file FILE       extra environment file, repeatable
@@ -98,6 +101,7 @@ Environment variables:
   OC_MEMORY         memory limit             (e.g. OC_MEMORY=4g)
   OC_DOCKER_ARGS    extra arguments for docker run (e.g. "-p 4096:4096")
   OC_DOCKER_SOCKET  "1" to mount /var/run/docker.sock
+  OC_NETWORK        Docker network to join (default: Docker bridge)
   WORKSPACE         host folder mounted in /workspace (default: $PWD)
   OC_BOX_DIR        local config/cache folder (default: $WORKSPACE/.opencode-box)
 EOF
@@ -124,6 +128,8 @@ parse_opts() {
       --box-dir=*) BOX_DIR_ARG="${1#*=}"; shift ;;
       -p | --port) need_value "$@"; EXTRA_DOCKER_ARGS+=(--publish "$2"); shift 2 ;;
       --port=*) EXTRA_DOCKER_ARGS+=(--publish "${1#*=}"); shift ;;
+      --network) need_value "$@"; DOCKER_NETWORK="$2"; shift 2 ;;
+      --network=*) DOCKER_NETWORK="${1#*=}"; shift ;;
       -v | --mount) need_value "$@"; EXTRA_DOCKER_ARGS+=(--volume "$2"); shift 2 ;;
       --mount=*) EXTRA_DOCKER_ARGS+=(--volume "${1#*=}"); shift ;;
       --docker-arg) need_value "$@"; EXTRA_DOCKER_ARGS+=("$2"); shift 2 ;;
@@ -244,9 +250,11 @@ run_in_container() {
   )
   local tty=()
   local limits=()
+  local network=()
 
   [ -n "${OC_CPUS:-}" ] && limits+=(--cpus "${OC_CPUS}")
   [ -n "${OC_MEMORY:-}" ] && limits+=(--memory "${OC_MEMORY}")
+  [ -n "${DOCKER_NETWORK:-}" ] && network+=(--network "$DOCKER_NETWORK")
 
   [ -f "$ROOT_DIR/.env" ] && envs+=(--env-file "$ROOT_DIR/.env")
   for f in ${EXTRA_ENV_FILES[@]+"${EXTRA_ENV_FILES[@]}"}; do
@@ -271,6 +279,7 @@ run_in_container() {
   docker run --rm -i ${tty[@]+"${tty[@]}"} --init \
     --hostname opencode-devbox \
     --workdir /workspace \
+    "${network[@]+"${network[@]}"}" \
     "${limits[@]+"${limits[@]}"}" \
     "${mounts[@]}" "${envs[@]}" \
     ${EXTRA_DOCKER_ARGS[@]+"${EXTRA_DOCKER_ARGS[@]}"} \

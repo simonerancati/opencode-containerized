@@ -97,6 +97,7 @@ option that takes a value also supports the `--name=value` form.
 | `--workspace DIR` | `$PWD` | host folder mounted in `/workspace` |
 | `--box-dir DIR` | `$WORKSPACE/.opencode-box` | local folder for config/cache/tools |
 | `-p, --port SPEC` | – | publish a port (e.g. `4096:4096`), repeatable |
+| `--network NAME` | Docker default bridge | Docker network to join (e.g. `bridge`, `mynet`, `host`, `none`) |
 | `-v, --mount SPEC` | – | extra bind mount (e.g. `~/data:/data:ro`), repeatable |
 | `--docker-arg ARG` | – | extra argument for `docker run`, repeatable |
 | `--env-file FILE` | – | extra environment file, repeatable |
@@ -111,6 +112,7 @@ Examples:
 oc -c 2 -m 4g                     # TUI with 2 CPUs and 4 GB of RAM
 oc --cpus 0.5 --memory 1g shell   # limits for the shell too
 oc --port 4096:4096               # publish the Web UI port
+oc --network mynet                # join a user-defined bridge network
 oc --mount ~/dataset:/dataset:ro  # extra read-only data
 oc --workspace ~/other-project    # work on another folder
 oc --box-dir ~/.cache/oc-box      # keep state outside the project
@@ -185,6 +187,7 @@ Environment variables supported by `oc` (equivalent to the options):
 | `OC_MEMORY` | `-m, --memory` | none | memory limit |
 | `OC_DOCKER_ARGS` | `--docker-arg` | – | extra arguments for `docker run` |
 | `OC_DOCKER_SOCKET` | `--docker-socket` | `0` | mount `/var/run/docker.sock` |
+| `OC_NETWORK` | `--network` | Docker default bridge | Docker network to join |
 | `WORKSPACE` | `--workspace` | `$PWD` | host folder mounted in `/workspace` |
 | `OC_BOX_DIR` | `--box-dir` | `$WORKSPACE/.opencode-box` | local folder for config/cache/tools |
 
@@ -211,6 +214,33 @@ OC_MEMORY=4g
 ```
 
 and they apply to `docker compose run --rm devbox`.
+
+## Networking
+
+By default the container uses Docker's default bridge network. To join a
+user-defined bridge network:
+
+```bash
+docker network create mynet
+oc --network mynet
+```
+
+The same through the environment:
+
+```bash
+OC_NETWORK=mynet oc
+```
+
+`--network` accepts the same values as `docker run --network`: `bridge`,
+`host`, `none`, a network name, or `container:<name|id>`. A user-defined
+network must already exist; `oc` does not create it. User-defined bridge
+networks provide automatic DNS between containers, while Docker's default
+bridge does not.
+
+With `--network host`, published ports such as `-p 4096:4096` are ignored.
+With `--network none`, the container has no network access.
+
+For other `docker run` options, `--docker-arg` remains available.
 
 ## Installing tools in the container
 
@@ -316,8 +346,8 @@ to a new OS release. For a reproducible base, replace the `FROM` line with the
 explicit codename, for example `debian:trixie-slim`.
 
 The `oc help` command lists all available options (`--cpus`, `--memory`,
-`--port`, `--mount`, `--workspace`, `--box-dir`, `--docker-arg`, `--env-file`,
-`--docker-socket`, …).
+`--port`, `--network`, `--mount`, `--workspace`, `--box-dir`, `--docker-arg`,
+`--env-file`, `--docker-socket`, …).
 
 ## Repository structure
 
