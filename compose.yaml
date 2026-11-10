@@ -5,9 +5,10 @@ services:
     build:
       context: .
       args:
+        BASE_IMAGE: ${OC_BASE_IMAGE:-debian:stable-slim}
         USER_ID: ${USER_ID:-1000}
         GROUP_ID: ${GROUP_ID:-1000}
-    image: opencode-devbox:latest
+    image: ${OC_IMAGE:-opencode-devbox:latest}
     init: true
     stdin_open: true
     tty: true

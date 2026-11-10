@@ -1,32 +1,61 @@
 # syntax=docker/dockerfile:1
 #
-# Dev box minimale per OpenCode.
+# Minimal OpenCode dev box.
 #
-# Contiene solo l'ultima versione di OpenCode su una base Debian slim: nessun
-# tool di sviluppo preinstallato. Gli altri strumenti si installano quando
-# servono, direttamente dentro il container (con `sudo apt-get`, oppure con
-# `npm -g`/`pipx` dopo aver installato il relativo runtime).
+# Adds OpenCode to a base image selected at build time (default: Debian slim).
+# It does not install development toolchains: install them inside the container
+# when needed, or choose a base image that already includes them.
 #
-# Le installazioni fatte in ~/.local sopravvivono ai riavvii perché la cartella
-# è montata dall'host (vedi oc e compose.yaml); i pacchetti apt invece
-# valgono solo per la sessione corrente.
+# The base can be any Linux image with a POSIX shell and a libc compatible with
+# the OpenCode binary. The setup tries apt, apk, dnf and yum; if it finds no
+# package manager, it leaves the base unchanged.
 #
-# L'utente interno viene creato con UID/GID dell'host (build args) così i file
-# scritti in /workspace restano di proprietà dell'utente host.
+# OpenCode is downloaded in a separate Debian stage, so the base does not need
+# curl or tar.
 #
-# La base è Debian slim pura: Node.js non è incluso, OpenCode è un binario
-# standalone.
+# The internal user uses the host UID/GID (build args), so files written to
+# /workspace stay owned by the host user. If the UID already exists in the base
+# (for example node:22), it is reused.
 #
-# `stable-slim` segue la stable corrente di Debian (oggi trixie). Non esiste un
-# tag `latest-slim`: per una base fissa usa `debian:trixie-slim` (o
-# `debian:bookworm-slim`), così un rebuild non cambia sistema operativo.
+# The selected base is stored in the org.opencode-devbox.base-image label.
+# `oc` uses it as a fallback when the project settings are not available.
 
-FROM debian:stable-slim
+ARG BASE_IMAGE=debian:stable-slim
 
+# ------------------------------------------------------- download OpenCode
+FROM debian:stable-slim AS opencode-fetcher
+
+ARG TARGETARCH
+ARG CACHE_BUST=0
+
+RUN set -eux; \
+    : "${CACHE_BUST}"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl tar; \
+    rm -rf /var/lib/apt/lists/*; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "${arch}" in \
+      amd64) oc_arch="x64" ;; \
+      arm64) oc_arch="arm64" ;; \
+      *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    url="https://opencode.ai/update/api/latest/cli/opencode/opencode-linux-${oc_arch}.tar.gz"; \
+    curl -fsSLo /tmp/opencode.tar.gz "${url}"; \
+    mkdir -p /out; \
+    tar -xzf /tmp/opencode.tar.gz -C /out opencode; \
+    rm -f /tmp/opencode.tar.gz; \
+    chmod 0755 /out/opencode
+
+# ------------------------------------------------------------ final image
+FROM ${BASE_IMAGE}
+
+ARG BASE_IMAGE
 ARG USER_ID=1000
 ARG GROUP_ID=1000
 ARG USER_NAME=dev
 ARG TZ=Europe/Rome
+
+USER root
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -38,67 +67,91 @@ ENV DEBIAN_FRONTEND=noninteractive \
     NPM_CONFIG_FUND=false \
     PATH=/home/${USER_NAME}/.local/bin:$PATH
 
-# ------------------------------------------------------------ base essenziale
-# apt-get upgrade: applica gli aggiornamenti della base Debian disponibili al
-# momento della build (il layer viene rifatto quando cambia la base o si usa
-# --no-cache).
-# curl + ca-certificates: per scaricare/installare qualsiasi cosa.
-# git + openssh-client: per lavorare su repository e push via SSH.
-# sudo: permette a OpenCode di installare pacchetti di sistema quando servono.
-# tar: per estrarre il binario standalone di OpenCode.
-RUN apt-get update \
- && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends \
-      ca-certificates curl git openssh-client sudo tar \
- && rm -rf /var/lib/apt/lists/*
-
-# --------------------------------------------------------------- utente dev
-RUN set -eux; \
-    if getent group "${GROUP_ID}" >/dev/null; then \
-      group_name="$(getent group "${GROUP_ID}" | cut -d: -f1)"; \
-    else \
-      groupadd --gid "${GROUP_ID}" "${USER_NAME}"; \
-      group_name="${USER_NAME}"; \
-    fi; \
-    useradd --uid "${USER_ID}" --gid "${group_name}" --create-home \
-      --shell /bin/bash "${USER_NAME}"; \
-    usermod -aG sudo "${USER_NAME}"; \
-    echo "${USER_NAME} ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/${USER_NAME}"; \
-    chmod 0440 "/etc/sudoers.d/${USER_NAME}"; \
-    printf 'prefix=%s/.local\n' "${HOME}" > "${HOME}/.npmrc"; \
-    mkdir -p "${HOME}/.config/opencode" "${HOME}/.local/share/opencode" \
-      "${HOME}/.local/state/opencode" "${HOME}/.cache/opencode" "${HOME}/.local/bin"; \
-    chown -R "${USER_ID}:${GROUP_ID}" "${HOME}"; \
-    git config --system --add safe.directory '*'
-
-# ---------------------------------------------------------------- OpenCode
-# Binario nativo standalone: non serve Node.js né npm. L'URL punta sempre
-# all'ultima release pubblicata; CACHE_BUST invalida il layer a ogni build così
-# non si riusa un binario vecchio dalla cache di Docker.
-ARG CACHE_BUST=0
-RUN set -eux; \
-    : "${CACHE_BUST}"; \
-    arch="$(dpkg --print-architecture)"; \
-    case "${arch}" in \
-      amd64) oc_arch="x64" ;; \
-      arm64) oc_arch="arm64" ;; \
-      *) echo "Architettura non supportata: ${arch}" >&2; exit 1 ;; \
-    esac; \
-    url="https://opencode.ai/update/api/latest/cli/opencode/opencode-linux-${oc_arch}.tar.gz"; \
-    curl -fsSLo /tmp/opencode.tar.gz "${url}"; \
-    tar -xzf /tmp/opencode.tar.gz -C /usr/local/bin opencode; \
-    rm -f /tmp/opencode.tar.gz; \
-    chmod 0755 /usr/local/bin/opencode; \
-    opencode --version
-
-# ------------------------------------------------------------------ runtime
 WORKDIR /workspace
-RUN mkdir -p /workspace && chown "${USER_ID}:${GROUP_ID}" /workspace
 
-USER ${USER_NAME}
+# ------------------------------------------------------------ base packages
+# Packages are selected from the available package manager. If the base has
+# none, the base is expected to provide the required tools already.
+RUN set -eux; \
+    if command -v apt-get >/dev/null 2>&1; then \
+      export DEBIAN_FRONTEND=noninteractive; \
+      apt-get update; \
+      apt-get upgrade -y; \
+      apt-get install -y --no-install-recommends \
+        ca-certificates curl git openssh-client sudo tar bash; \
+      rm -rf /var/lib/apt/lists/*; \
+    elif command -v apk >/dev/null 2>&1; then \
+      apk upgrade --no-cache; \
+      apk add --no-cache ca-certificates curl git openssh-client sudo tar bash shadow; \
+    elif command -v dnf >/dev/null 2>&1; then \
+      dnf upgrade -y; \
+      dnf install -y ca-certificates curl git openssh-clients sudo tar bash shadow-utils; \
+      dnf clean all; \
+    elif command -v yum >/dev/null 2>&1; then \
+      yum update -y; \
+      yum install -y ca-certificates curl git openssh-clients sudo tar bash shadow-utils; \
+      yum clean all; \
+    else \
+      echo "Warning: no supported package manager; the base must provide ca-certificates, curl, git, openssh-client, sudo, tar and bash" >&2; \
+    fi
+
+# --------------------------------------------------------------- dev user
+RUN set -eux; \
+    if command -v useradd >/dev/null 2>&1; then \
+      group_name="$(grep "^[^:]*:[^:]*:${GROUP_ID}:" /etc/group 2>/dev/null | cut -d: -f1 | head -n1 || true)"; \
+      if [ -z "${group_name}" ]; then \
+        groupadd --gid "${GROUP_ID}" "${USER_NAME}" 2>/dev/null || true; \
+        group_name="$(grep "^[^:]*:[^:]*:${GROUP_ID}:" /etc/group 2>/dev/null | cut -d: -f1 | head -n1 || true)"; \
+      fi; \
+      [ -n "${group_name}" ] || group_name="$(id -gn)"; \
+      if ! grep -q "^${USER_NAME}:" /etc/passwd 2>/dev/null; then \
+        useradd --uid "${USER_ID}" --gid "${group_name}" --non-unique \
+          --create-home --shell /bin/bash "${USER_NAME}" 2>/dev/null \
+        || useradd --uid "${USER_ID}" --gid "${group_name}" --non-unique \
+          --create-home --shell /bin/sh "${USER_NAME}"; \
+      fi; \
+      if [ -d /etc/sudoers.d ] && grep -q "^${USER_NAME}:" /etc/passwd 2>/dev/null; then \
+        printf '%s,#%s ALL=(ALL) NOPASSWD:ALL\n' "${USER_NAME}" "${USER_ID}" \
+          > "/etc/sudoers.d/${USER_NAME}"; \
+        chmod 0440 "/etc/sudoers.d/${USER_NAME}"; \
+      fi; \
+    elif command -v adduser >/dev/null 2>&1; then \
+      group_name="$(grep "^[^:]*:[^:]*:${GROUP_ID}:" /etc/group 2>/dev/null | cut -d: -f1 | head -n1 || true)"; \
+      if [ -z "${group_name}" ] && command -v addgroup >/dev/null 2>&1; then \
+        addgroup -g "${GROUP_ID}" "${USER_NAME}" 2>/dev/null || true; \
+        group_name="$(grep "^[^:]*:[^:]*:${GROUP_ID}:" /etc/group 2>/dev/null | cut -d: -f1 | head -n1 || true)"; \
+      fi; \
+      if ! grep -q "^${USER_NAME}:" /etc/passwd 2>/dev/null; then \
+        adduser -D -u "${USER_ID}" ${group_name:+-G "${group_name}"} \
+          -h "/home/${USER_NAME}" -s /bin/sh "${USER_NAME}" 2>/dev/null || true; \
+      fi; \
+    else \
+      echo "Warning: useradd/adduser not available; using numeric UID/GID" >&2; \
+    fi; \
+    mkdir -p "${HOME}/.config/opencode" \
+      "${HOME}/.local/share/opencode" \
+      "${HOME}/.local/state/opencode" \
+      "${HOME}/.cache/opencode" \
+      "${HOME}/.local/bin"; \
+    printf 'prefix=%s/.local\n' "${HOME}" > "${HOME}/.npmrc"; \
+    chown -R "${USER_ID}:${GROUP_ID}" "${HOME}" /workspace; \
+    if command -v git >/dev/null 2>&1; then \
+      git config --system --add safe.directory '*'; \
+    fi
+
+# ------------------------------------------------------------------ OpenCode
+COPY --from=opencode-fetcher /out/opencode /usr/local/bin/opencode
+
+USER ${USER_ID}:${GROUP_ID}
+
+RUN /usr/local/bin/opencode --version \
+ || { echo "OpenCode cannot run on this base: incompatible libc or missing dependencies" >&2; exit 1; }
+
+ENTRYPOINT []
+CMD ["opencode"]
 
 LABEL org.opencontainers.image.title="opencode-devbox" \
-      org.opencontainers.image.description="Dev box minimale con l'ultima versione di OpenCode" \
-      org.opencontainers.image.source="https://opencode.ai"
-
-CMD ["opencode"]
+      org.opencontainers.image.description="Minimal dev box with the latest OpenCode version" \
+      org.opencontainers.image.source="https://opencode.ai" \
+      org.opencontainers.image.base.name="${BASE_IMAGE}" \
+      org.opencode-devbox.base-image="${BASE_IMAGE}"

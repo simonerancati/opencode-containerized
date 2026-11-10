@@ -3,19 +3,20 @@
 # Wrapper for running OpenCode (and other commands) in a Docker container.
 #
 #   oc                                  # OpenCode TUI in the current folder
-#   oc init                             # create .env, local folders and build the image
-#   oc build [--no-cache]               # (re)build the image with the latest versions
-#   oc update                           # alias for build
+#   oc init [--base IMAGE] [--image NAME] # create settings, folders and build
+#   oc build [--no-cache] [--base IMAGE] [--image NAME] # (re)build the image
+#   oc update [--base IMAGE]            # alias for build
 #   oc shell                            # interactive bash inside the container
 #   oc exec -- CMD ...                  # run any command inside the container
-#   oc paths                            # show the paths in use
-#   oc clean [--yes] [--dry-run] [--env] # remove the project-local state
+#   oc paths                            # show the paths and image in use
+#   oc clean [--yes] [--dry-run] [--env] [--all] # remove project-local state
 #   oc help                             # help
 #
 # Options (they go before the command and override environment variables):
 #   -c, --cpus N            CPU limit (e.g. 2, 0.5)
 #   -m, --memory SIZE       memory limit (e.g. 4g, 512m)
-#       --image NAME        image to use
+#       --base IMAGE        base image for the project (saved locally)
+#       --image NAME        image name/tag (saved locally)
 #       --workspace DIR     host folder mounted in /workspace
 #       --box-dir DIR       local folder for config/cache/tools
 #   -p, --port SPEC         publish a port (e.g. 4096:4096), repeatable
@@ -28,16 +29,28 @@
 #       --ephemeral         use temporary state and delete it on exit
 #
 # Equivalent environment variables:
-#   OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS, OC_DOCKER_SOCKET,
-#   OC_NETWORK, WORKSPACE, OC_BOX_DIR
+#   OC_BASE_IMAGE, OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS,
+#   OC_DOCKER_SOCKET, OC_NETWORK, WORKSPACE, OC_BOX_DIR
 #
-# The image is never updated automatically: use `oc update` when you want to
-# apply Debian updates and the latest OpenCode version.
+# The base image is stored per project in .opencode-box/box.conf and is kept
+# when OpenCode is updated. The image is never updated automatically: use
+# `oc update` when you want to apply updates and the latest OpenCode version.
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE="${OC_IMAGE:-opencode-devbox:latest}"
+DEFAULT_IMAGE="opencode-devbox:latest"
+DEFAULT_BASE_IMAGE="debian:stable-slim"
+IMAGE=""
+BASE_IMAGE=""
+IMAGE_ARG=""
+BASE_IMAGE_ARG=""
+IMAGE_FROM_CLI=0
+BASE_FROM_CLI=0
+IMAGE_FROM_ENV=0
+BASE_FROM_ENV=0
+IMAGE_ONE_OFF=0
+SAVE_SETTINGS=1
 WORKSPACE_ARG="${WORKSPACE:-}"
 BOX_DIR_ARG="${OC_BOX_DIR:-}"
 DOCKER_NETWORK="${OC_NETWORK:-}"
@@ -60,22 +73,23 @@ Usage: oc [options] [command] [arguments...]
 Commands:
   (none)                    start the OpenCode TUI in the container
   <opencode arguments>      passed to opencode (e.g. "oc run 'explain the repo'")
-  init                      create .env, local folders and build the image
-  build [--no-cache]        (re)build the image with the latest versions
-  update                    alias for build: update base and OpenCode
+  init [--base IMAGE] [--image NAME]  create settings, folders and build
+  build [--no-cache] [--base IMAGE] [--image NAME]  (re)build the image
+  update [--base IMAGE] [--image NAME]  alias for build: update base and OpenCode
   shell [bash arguments]    open an interactive bash inside the container
   exec -- CMD ...           run any command inside the container
-  paths                     show the workspace and local state folders
+  paths                     show the paths and image in use
   clean, delete             remove the project-local state and exit
   help                      show this help
 
-The image is never updated automatically: use "oc update" to apply Debian
-updates and the latest OpenCode version.
+The base image and image tag are saved per project in
+.opencode-box/box.conf. "oc update" keeps the saved base image.
 
 Options (they go BEFORE the command and override environment variables):
   -c, --cpus N              CPU limit (e.g. 2, 1.5)
   -m, --memory SIZE         memory limit (e.g. 4g, 512m)
-      --image NAME          image name/tag
+      --base IMAGE          base image for the project (default: debian:stable-slim)
+      --image NAME          image name/tag for the project
       --workspace DIR       host folder mounted in /workspace
       --box-dir DIR         local folder for config/cache/tools
   -p, --port SPEC           publish a port (e.g. 4096:4096), repeatable
@@ -90,24 +104,27 @@ Options (they go BEFORE the command and override environment variables):
   --                        everything after it is passed to opencode
 
 Clean options:
-  oc clean [--yes] [--dry-run] [--env]
+  oc clean [--yes] [--dry-run] [--env] [--all]
   --yes                     do not ask for confirmation
   --dry-run                 show what would be removed
   --env                     also remove the repository .env file
+  --all                     also remove the saved image settings
 
 Examples:
   oc --cpus 2 --memory 4g
   oc -c 1 -m 2g shell
   oc --port 4096:4096
   oc --mount ~/dataset:/dataset:ro
+  oc build --base node:22
+  OC_BASE_IMAGE=python:3.12 oc update
   oc -- --server http://localhost:4096
 
-The image contains only OpenCode: other tools are installed from inside the
-container (sudo apt-get install ..., npm install -g ... after installing
-nodejs/npm, pipx install ...).
+The image adds OpenCode to the selected base. Install other tools from inside
+the container (sudo apt-get install ..., npm install -g ..., pipx install ...).
 
 Environment variables:
-  OC_IMAGE          image name/tag           (default: opencode-devbox:latest)
+  OC_BASE_IMAGE     one-off base image override (not saved)
+  OC_IMAGE          one-off image name/tag override (not saved)
   OC_CPUS           CPU limit                (e.g. OC_CPUS=2)
   OC_MEMORY         memory limit             (e.g. OC_MEMORY=4g)
   OC_DOCKER_ARGS    extra arguments for docker run (e.g. "-p 4096:4096")
@@ -131,8 +148,10 @@ parse_opts() {
       --cpus=*) OC_CPUS="${1#*=}"; shift ;;
       -m | --memory) need_value "$@"; OC_MEMORY="$2"; shift 2 ;;
       --memory=*) OC_MEMORY="${1#*=}"; shift ;;
-      --image) need_value "$@"; IMAGE="$2"; shift 2 ;;
-      --image=*) IMAGE="${1#*=}"; shift ;;
+      --base) need_value "$@"; BASE_IMAGE_ARG="$2"; BASE_FROM_CLI=1; shift 2 ;;
+      --base=*) BASE_IMAGE_ARG="${1#*=}"; BASE_FROM_CLI=1; shift ;;
+      --image) need_value "$@"; IMAGE_ARG="$2"; IMAGE_FROM_CLI=1; shift 2 ;;
+      --image=*) IMAGE_ARG="${1#*=}"; IMAGE_FROM_CLI=1; shift ;;
       --workspace) need_value "$@"; WORKSPACE_ARG="$2"; shift 2 ;;
       --workspace=*) WORKSPACE_ARG="${1#*=}"; shift ;;
       --box-dir) need_value "$@"; BOX_DIR_ARG="$2"; shift 2 ;;
@@ -179,16 +198,22 @@ abspath() {
 }
 
 WORKSPACE="$(abspath "${WORKSPACE_ARG:-$PWD}")"
+PROJECT_BOX_DIR="$(abspath "${BOX_DIR_ARG:-$WORKSPACE/.opencode-box}")"
 
 if [ "$EPHEMERAL" = "1" ]; then
   [ -z "$BOX_DIR_ARG" ] || die "--ephemeral cannot be combined with --box-dir or OC_BOX_DIR"
+  [ "$BASE_FROM_CLI" = "0" ] || die "--ephemeral cannot change the base image: run \"oc build --base IMAGE\" first"
+  [ -z "${OC_BASE_IMAGE:-}" ] || die "--ephemeral cannot change the base image: run \"oc build --base IMAGE\" first"
   EPHEMERAL_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oc.XXXXXX")" \
     || die "cannot create a temporary directory"
   trap 'rm -rf "$EPHEMERAL_DIR"' EXIT
   BOX_DIR="$EPHEMERAL_DIR"
+  SAVE_SETTINGS=0
 else
-  BOX_DIR="$(abspath "${BOX_DIR_ARG:-$WORKSPACE/.opencode-box}")"
+  BOX_DIR="$PROJECT_BOX_DIR"
+  SAVE_SETTINGS=1
 fi
+SETTINGS_FILE="$PROJECT_BOX_DIR/box.conf"
 
 # Config, data, state and cache live in the project's local folder, so every
 # project has its own isolated OpenCode (and does not touch ~/.config).
@@ -198,31 +223,158 @@ STATE_DIR="$BOX_DIR/state"
 CACHE_DIR="$BOX_DIR/cache"
 LOCAL_DIR="$BOX_DIR/local"
 
+read_setting() {
+  local key="$1"
+  [ -f "$SETTINGS_FILE" ] || return 0
+  sed -n "s/^${key}=//p" "$SETTINGS_FILE" | tail -n1 | tr -d '\r'
+}
+
+project_slug() {
+  local name hash
+  name="$(basename "$WORKSPACE")"
+  name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' \
+    | sed 's/[^a-z0-9_.-]/-/g; s/^-*//; s/-*$//' | cut -c1-40)"
+  [ -n "$name" ] || name="project"
+  hash="$(printf '%s' "$WORKSPACE" | cksum | cut -d' ' -f1)"
+  printf '%s-%s' "$name" "$hash"
+}
+
+project_image() {
+  printf 'opencode-devbox:%s' "$(project_slug)"
+}
+
+validate_image_ref() {
+  local label="$1" value="$2"
+  [ -n "$value" ] || die "$label cannot be empty"
+  case "$value" in
+    *[[:space:]]* | -*) die "invalid $label: $value" ;;
+  esac
+}
+
+image_base_for() {
+  local img="$1"
+  command -v docker >/dev/null 2>&1 || return 0
+  docker image inspect --format '{{ if .Config.Labels }}{{ index .Config.Labels "org.opencode-devbox.base-image" }}{{ end }}' "$img" 2>/dev/null \
+    | sed 's/<no value>//g' | tr -d '\r\n' || true
+}
+
+# Resolve the image tag and base image for this project. Explicit command-line
+# options win, then one-off environment overrides, then the saved settings,
+# then the label stored in the image, then the defaults.
+resolve_settings() {
+  local config_image config_base label
+  config_image="$(read_setting IMAGE)"
+  config_base="$(read_setting BASE_IMAGE)"
+  IMAGE_FROM_ENV=0
+  BASE_FROM_ENV=0
+  IMAGE_ONE_OFF=0
+
+  if [ "$IMAGE_FROM_CLI" = "1" ]; then
+    IMAGE="$IMAGE_ARG"
+  elif [ -n "${OC_IMAGE:-}" ]; then
+    IMAGE="$OC_IMAGE"
+    IMAGE_FROM_ENV=1
+  elif [ -n "$config_image" ]; then
+    IMAGE="$config_image"
+  else
+    IMAGE="$DEFAULT_IMAGE"
+  fi
+
+  if [ "$BASE_FROM_CLI" = "1" ]; then
+    BASE_IMAGE="$BASE_IMAGE_ARG"
+  elif [ -n "${OC_BASE_IMAGE:-}" ]; then
+    BASE_IMAGE="$OC_BASE_IMAGE"
+    BASE_FROM_ENV=1
+  elif [ -n "$config_base" ]; then
+    BASE_IMAGE="$config_base"
+  else
+    label="$(image_base_for "$IMAGE")"
+    BASE_IMAGE="${label:-$DEFAULT_BASE_IMAGE}"
+  fi
+
+  # A custom base gets its own image, so projects with different bases do not
+  # overwrite each other. An explicitly selected image is always respected.
+  if [ "$IMAGE_FROM_CLI" = "0" ] && [ "$IMAGE_FROM_ENV" = "0" ] \
+    && [ "$IMAGE" = "$DEFAULT_IMAGE" ] && [ "$BASE_IMAGE" != "$DEFAULT_BASE_IMAGE" ]; then
+    IMAGE="$(project_image)"
+  fi
+
+  # Going back to the default base restores the shared default image tag.
+  if [ "$IMAGE_FROM_CLI" = "0" ] && [ "$IMAGE_FROM_ENV" = "0" ] \
+    && [ "$BASE_IMAGE" = "$DEFAULT_BASE_IMAGE" ] \
+    && [ "$IMAGE" = "$(project_image)" ]; then
+    IMAGE="$DEFAULT_IMAGE"
+  fi
+
+  # A one-off base override must not overwrite the project image.
+  if [ "$BASE_FROM_ENV" = "1" ] && [ "$IMAGE_FROM_CLI" = "0" ] && [ "$IMAGE_FROM_ENV" = "0" ]; then
+    IMAGE="${IMAGE}-$(printf '%s' "$BASE_IMAGE" | cksum | cut -d' ' -f1)"
+    IMAGE_ONE_OFF=1
+  fi
+
+  validate_image_ref "image" "$IMAGE"
+  validate_image_ref "base image" "$BASE_IMAGE"
+}
+
+save_box_settings() {
+  [ "$SAVE_SETTINGS" = "1" ] || return 0
+  local img="$IMAGE" base="$BASE_IMAGE"
+  if [ "$IMAGE_FROM_ENV" = "1" ] || [ "$IMAGE_ONE_OFF" = "1" ]; then
+    img="$(read_setting IMAGE)"
+  fi
+  if [ "$BASE_FROM_ENV" = "1" ]; then
+    base="$(read_setting BASE_IMAGE)"
+  fi
+  [ -n "$img" ] || [ -n "$base" ] || return 0
+
+  mkdir -p "$BOX_DIR"
+  [ -f "$BOX_DIR/.gitignore" ] || printf '*\n' > "$BOX_DIR/.gitignore"
+  local tmp="$BOX_DIR/box.conf.tmp"
+  {
+    printf '# Written by oc. Change it with: oc build --base IMAGE\n'
+    [ -n "$img" ] && printf 'IMAGE=%s\n' "$img"
+    [ -n "$base" ] && printf 'BASE_IMAGE=%s\n' "$base"
+  } > "$tmp"
+  mv "$tmp" "$SETTINGS_FILE"
+}
+
 need_docker() {
   command -v docker >/dev/null 2>&1 || die "docker not found in PATH"
   docker info >/dev/null 2>&1 || die "the Docker daemon is not responding: start Docker Desktop and try again"
 }
 
 image_exists() {
-  docker image inspect "$IMAGE" >/dev/null 2>&1
+  command -v docker >/dev/null 2>&1 && docker image inspect "$IMAGE" >/dev/null 2>&1
 }
 
 build_image() {
   need_docker
+  resolve_settings
+  local current=""
+  if image_exists; then
+    current="$(image_base_for "$IMAGE")"
+  fi
+  if [ -n "$current" ] && [ "$current" != "$BASE_IMAGE" ]; then
+    log "base image: $current -> $BASE_IMAGE"
+  else
+    log "base image: $BASE_IMAGE"
+  fi
   log "building image $IMAGE"
   docker build \
     --pull \
+    --build-arg "BASE_IMAGE=$BASE_IMAGE" \
     --build-arg "USER_ID=$(id -u)" \
     --build-arg "GROUP_ID=$(id -g)" \
     --build-arg "CACHE_BUST=$(date +%s)" \
     -t "$IMAGE" "$@" "$ROOT_DIR"
+  save_box_settings
 }
 
 confirm_build_image() {
   local answer
   [ -t 0 ] || return 0
   printf 'Image "%s" not found.\n' "$IMAGE" >&2
-  printf 'Build it now with the latest OpenCode version? [Y/n] ' >&2
+  printf 'Build it now from "%s" with the latest OpenCode version? [Y/n] ' "$BASE_IMAGE" >&2
   read -r answer || return 1
   case "$answer" in
     "" | [yY] | [yY][eE][sS]) return 0 ;;
@@ -231,9 +383,22 @@ confirm_build_image() {
 }
 
 ensure_image() {
-  local assume_yes="${1:-0}"
+  local assume_yes="${1:-0}" current=""
   need_docker
-  image_exists && return 0
+  resolve_settings
+  if image_exists; then
+    current="$(image_base_for "$IMAGE")"
+    if [ -n "$current" ] && [ "$current" != "$BASE_IMAGE" ]; then
+      log "base image changed: $current -> $BASE_IMAGE; rebuilding $IMAGE"
+      build_image
+    elif [ -z "$current" ] && [ "$BASE_IMAGE" != "$DEFAULT_BASE_IMAGE" ]; then
+      log "base image not recorded in $IMAGE; rebuilding with $BASE_IMAGE"
+      build_image
+    else
+      save_box_settings
+    fi
+    return 0
+  fi
   if [ "$assume_yes" != "1" ] && ! confirm_build_image; then
     printf 'Aborted. Run "oc build" when you are ready.\n' >&2
     exit 1
@@ -252,12 +417,23 @@ ensure_dirs() {
 }
 
 print_paths() {
+  resolve_settings
   printf 'workspace : %s  (in container: /workspace)\n' "$WORKSPACE"
   printf 'config    : %s\n' "$CONFIG_DIR"
   printf 'data      : %s\n' "$DATA_DIR"
   printf 'state     : %s\n' "$STATE_DIR"
   printf 'cache     : %s\n' "$CACHE_DIR"
   printf 'tools     : %s  (in container: ~/.local)\n' "$LOCAL_DIR"
+  printf 'settings  : %s\n' "$SETTINGS_FILE"
+  printf 'image     : %s\n' "$IMAGE"
+  printf 'base      : %s\n' "$BASE_IMAGE"
+  if image_exists; then
+    local current
+    current="$(image_base_for "$IMAGE")"
+    if [ -n "$current" ] && [ "$current" != "$BASE_IMAGE" ]; then
+      printf 'note      : image was built from %s; run "oc build" to apply %s\n' "$current" "$BASE_IMAGE"
+    fi
+  fi
 }
 
 run_in_container() {
@@ -331,18 +507,20 @@ EOF
 }
 
 clean() {
-  local assume_yes=0 dry_run=0 remove_env=0
+  local assume_yes=0 dry_run=0 remove_env=0 remove_all=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -y | --yes) assume_yes=1; shift ;;
       --dry-run) dry_run=1; shift ;;
       --env) remove_env=1; shift ;;
+      --all) remove_all=1; shift ;;
       -h | --help) usage; return 0 ;;
-      *) die "usage: oc clean [--yes] [--dry-run] [--env]" ;;
+      *) die "usage: oc clean [--yes] [--dry-run] [--env] [--all]" ;;
     esac
   done
 
   local target="" target_real="" workspace_real="" root_real="" pwd_real="" env_file
+  local removables=() entry name
   env_file="$ROOT_DIR/.env"
 
   if [ -e "$BOX_DIR" ]; then
@@ -370,22 +548,55 @@ clean() {
     case "$root_real/" in
       "$target_real"/*) die "refusing to remove $target_real: it contains the repository" ;;
     esac
+
+    if [ "$remove_all" = "1" ]; then
+      removables=("$target")
+    elif [ -d "$target" ]; then
+      while IFS= read -r entry; do
+        name="$(basename "$entry")"
+        case "$name" in
+          box.conf) continue ;;
+          .gitignore) [ -f "$target/box.conf" ] && continue ;;
+        esac
+        removables+=("$entry")
+      done < <(find "$target" -mindepth 1 -maxdepth 1 -print)
+    else
+      removables=("$target")
+    fi
   fi
 
-  if [ -z "$target" ] && { [ "$remove_env" != "1" ] || [ ! -f "$env_file" ]; }; then
-    log "nothing to delete"
+  if [ "${#removables[@]}" -eq 0 ] && { [ "$remove_env" != "1" ] || [ ! -f "$env_file" ]; }; then
+    if [ "$remove_all" = "0" ] && [ -f "$SETTINGS_FILE" ]; then
+      log "nothing to delete; kept $SETTINGS_FILE"
+    else
+      log "nothing to delete"
+    fi
     return 0
   fi
 
   if [ "$dry_run" = "1" ]; then
-    [ -n "$target" ] && printf 'would remove %s\n' "$target"
+    if [ "$remove_all" = "1" ] && [ -n "$target" ]; then
+      printf 'would remove %s\n' "$target"
+    else
+      for entry in ${removables[@]+"${removables[@]}"}; do
+        printf 'would remove %s\n' "$entry"
+      done
+      [ -n "$target" ] && [ -f "$SETTINGS_FILE" ] && printf 'would keep %s\n' "$SETTINGS_FILE"
+    fi
     [ "$remove_env" = "1" ] && [ -f "$env_file" ] && printf 'would remove %s\n' "$env_file"
     return 0
   fi
 
   if [ "$assume_yes" != "1" ]; then
     [ -t 0 ] || die "refusing to delete without confirmation: run with --yes"
-    [ -n "$target" ] && printf 'Remove %s?\n' "$target" >&2
+    if [ "$remove_all" = "1" ] && [ -n "$target" ]; then
+      printf 'Remove %s?\n' "$target" >&2
+    else
+      for entry in ${removables[@]+"${removables[@]}"}; do
+        printf 'Remove %s?\n' "$entry" >&2
+      done
+      [ -n "$target" ] && [ -f "$SETTINGS_FILE" ] && printf 'Keep %s?\n' "$SETTINGS_FILE" >&2
+    fi
     [ "$remove_env" = "1" ] && [ -f "$env_file" ] && printf 'Remove %s?\n' "$env_file" >&2
     printf 'Continue? [y/N] ' >&2
     local answer
@@ -396,9 +607,17 @@ clean() {
     esac
   fi
 
-  if [ -n "$target" ]; then
-    rm -rf "$target"
-    log "removed $target"
+  if [ "${#removables[@]}" -gt 0 ]; then
+    for entry in ${removables[@]+"${removables[@]}"}; do
+      rm -rf "$entry"
+    done
+    if [ "$remove_all" = "1" ]; then
+      log "removed $target"
+    else
+      log "removed local state from $target"
+      [ -f "$SETTINGS_FILE" ] && log "kept image settings in $SETTINGS_FILE (use --all to remove them)"
+      [ -d "$target" ] && rmdir "$target" 2>/dev/null || true
+    fi
   fi
   if [ "$remove_env" = "1" ] && [ -f "$env_file" ]; then
     rm -f "$env_file"
@@ -409,11 +628,30 @@ clean() {
 case "${1:-}" in
   build | update)
     shift
-    build_image "$@"
+    BUILD_ARGS=()
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --base) need_value "$@"; BASE_IMAGE_ARG="$2"; BASE_FROM_CLI=1; shift 2 ;;
+        --base=*) BASE_IMAGE_ARG="${1#*=}"; BASE_FROM_CLI=1; shift ;;
+        --image) need_value "$@"; IMAGE_ARG="$2"; IMAGE_FROM_CLI=1; shift 2 ;;
+        --image=*) IMAGE_ARG="${1#*=}"; IMAGE_FROM_CLI=1; shift ;;
+        *) BUILD_ARGS+=("$1"); shift ;;
+      esac
+    done
+    build_image ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
     ;;
   init)
     shift
-    init "$@"
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --base) need_value "$@"; BASE_IMAGE_ARG="$2"; BASE_FROM_CLI=1; shift 2 ;;
+        --base=*) BASE_IMAGE_ARG="${1#*=}"; BASE_FROM_CLI=1; shift ;;
+        --image) need_value "$@"; IMAGE_ARG="$2"; IMAGE_FROM_CLI=1; shift 2 ;;
+        --image=*) IMAGE_ARG="${1#*=}"; IMAGE_FROM_CLI=1; shift ;;
+        *) die "usage: oc init [--base IMAGE] [--image NAME]" ;;
+      esac
+    done
+    init
     ;;
   shell | bash | sh)
     shift

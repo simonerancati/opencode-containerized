@@ -5,8 +5,10 @@
 A simple way to run [OpenCode](https://opencode.ai) in a Docker container while
 working directly on the project files stored on the host.
 
-The image is based on Debian slim and contains OpenCode plus a few basic tools
-(`ca-certificates`, `curl`, `git`, `openssh-client`, `sudo`, `tar`). Everything
+The image is built on Debian slim by default and contains OpenCode plus a few
+basic tools (`ca-certificates`, `curl`, `git`, `openssh-client`, `sudo`, `tar`).
+You can choose a different Linux base image for each project; the build installs
+the same tools when the base provides `apt`, `apk`, `dnf` or `yum`. Everything
 else is installed inside the container when needed, without touching the host
 installation.
 
@@ -18,12 +20,16 @@ Repository: <https://github.com/simonerancati/opencode-containerized>
   build, so nothing has to be installed on the host.
 - **Isolated per-project state**: configuration, login, sessions, cache and
   tools installed at runtime stay in `.opencode-box/` inside the project.
+- **Custom base image per project**: choose the image with
+  `oc build --base IMAGE`; the choice is saved in `.opencode-box/box.conf` and
+  kept by later updates.
 - **Files owned by you**: the user inside the container uses the same UID/GID
   as the host user.
 - **Optional resource limits**: CPUs, memory, ports and extra mounts can be
   configured from the command line.
 - **Explicit updates**: `oc update` rebuilds the image with the latest
-  OpenCode version and Debian updates. Nothing is updated automatically.
+  OpenCode version, the saved base image and its system updates. Nothing is
+  updated automatically.
 - **Two ways to use it**: the `oc` script or `docker compose`.
 
 ## Prerequisites
@@ -49,7 +55,7 @@ From the project folder you want to work on:
 ```bash
 cd /path/to/your/project
 
-oc init   # creates .env and .opencode-box, builds the image
+oc init   # creates .env, .opencode-box and box.conf, builds the image
 oc        # starts OpenCode in the current folder
 ```
 
@@ -60,6 +66,8 @@ they remain available to later containers started from there.
 `oc init` also creates the `.env` file in the root of this repository if it
 does not exist yet. That file contains the settings used by `oc` and
 `docker compose` (see [API keys and variables](#api-keys-and-variables)).
+The base image and the image tag are saved per project in
+`.opencode-box/box.conf` (Debian by default).
 
 ## Commands
 
@@ -69,12 +77,14 @@ oc run "explain this repo"    # arguments passed to opencode
 oc shell                      # interactive bash inside the container
 oc exec -- git status         # run any command
 oc exec -- npm test           # ...including project tools
-oc paths                      # show the workspace and local folders in use
+oc paths                      # show the paths and image in use
 oc clean                      # remove local state (alias: oc delete)
 oc clean --dry-run            # show what would be removed
-oc init                       # create .env and local folders, build the image
+oc clean --all                # also remove the saved image settings
+oc init                       # create .env, local folders, build the image
 oc build                      # rebuild after changing the Dockerfile
-oc update                     # alias for build: update the image now
+oc build --base node:22       # rebuild from another base (saved for the project)
+oc update                     # alias for build: use the saved base and update
 oc help                       # help
 ```
 
@@ -89,13 +99,15 @@ WORKSPACE=~/projects/my-project oc
 ## Options
 
 Options go **before the command** and override environment variables. Every
-option that takes a value also supports the `--name=value` form.
+option that takes a value also supports the `--name=value` form. `build`,
+`update` and `init` also accept `--base` and `--image` after the command.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-c, --cpus N` | none | CPU limit (e.g. `2`, `1.5`, `0.5`) |
 | `-m, --memory SIZE` | none | memory limit (e.g. `4g`, `512m`) |
-| `--image NAME` | `opencode-devbox:latest` | image name/tag |
+| `--base IMAGE` | `debian:stable-slim` | base image, saved per project |
+| `--image NAME` | `opencode-devbox:latest` | image name/tag, saved per project |
 | `--workspace DIR` | `$PWD` | host folder mounted in `/workspace` |
 | `--box-dir DIR` | `$WORKSPACE/.opencode-box` | local folder for config/cache/tools |
 | `-p, --port SPEC` | – | publish a port (e.g. `4096:4096`), repeatable |
@@ -119,6 +131,8 @@ oc --network mynet                # join a user-defined bridge network
 oc --mount ~/dataset:/dataset:ro  # extra read-only data
 oc --workspace ~/other-project    # work on another folder
 oc --box-dir ~/.cache/oc-box      # keep state outside the project
+oc build --base node:22           # use another base for this project
+oc --base python:3.12             # change base, rebuild and start
 oc -- --server http://localhost:4096   # flags passed directly to opencode
 ```
 
@@ -142,12 +156,24 @@ local folder selected with `--box-dir`/`OC_BOX_DIR` (default:
 | `$BOX_DIR/data` | `/home/dev/.local/share/opencode` | login, sessions, database |
 | `$BOX_DIR/state` | `/home/dev/.local/state/opencode` | service state and logs |
 | `$BOX_DIR/cache` | `/home/dev/.cache/opencode` | cache |
+| `$BOX_DIR/box.conf` | – | base image and image tag (not mounted) |
 | `~/.gitconfig`, `~/.ssh` | same, **read-only** | if present (`oc` only) |
 | `$SSH_AUTH_SOCK` | `/tmp/ssh-agent.sock` | SSH agent forwarding (`oc` only) |
 
 Each project therefore has its own isolated OpenCode installation: the host
 setup is never touched. `.opencode-box/` is created on first launch with a
 `.gitignore` (`*`) inside, so it does not pollute the repository.
+
+`box.conf` records the image settings for the project:
+
+```ini
+IMAGE=opencode-devbox:myproject-1234567890
+BASE_IMAGE=node:22
+```
+
+`oc build --base IMAGE` (or `oc --base IMAGE`) updates it and rebuilds the
+image. `oc update` keeps the saved base. The image tag is also project-specific
+when the base is not Debian, so different projects do not overwrite each other.
 
 If you prefer to keep the state elsewhere (for example because the database can
 grow to hundreds of MB):
@@ -168,11 +194,13 @@ oc clean              # asks for confirmation
 oc clean --dry-run    # show what would be removed
 oc clean --yes        # do not ask for confirmation
 oc clean --env        # also remove the repository .env file
+oc clean --all        # also remove the saved image settings
 ```
 
-`oc delete` is an alias for `oc clean`. By default it removes `$BOX_DIR` only;
-`--env` also removes the repository `.env` file. It does not remove the
-workspace, the repository or the Docker image.
+`oc delete` is an alias for `oc clean`. By default it removes the state
+subfolders but keeps `box.conf`, so the base image is not forgotten. `--all`
+removes `box.conf` too, while `--env` also removes the repository `.env` file.
+It does not remove the workspace, the repository or the Docker image.
 
 To run a single session without leaving project-local state:
 
@@ -184,7 +212,53 @@ oc --ephemeral shell
 `--ephemeral` uses a temporary directory instead of `.opencode-box` and removes
 it when the command exits. Login, sessions and tools installed during the
 session are not kept. The `.env` file is still read, so API keys remain
-available. It cannot be combined with `--box-dir`/`OC_BOX_DIR`.
+available. It reads `box.conf` but does not write it, and it cannot be combined
+with `--box-dir`/`OC_BOX_DIR` or with `--base`/`OC_BASE_IMAGE`.
+
+## Custom base image
+
+By default the image is built from `debian:stable-slim`. To use a different
+base for a project:
+
+```bash
+oc build --base node:22
+# or, to rebuild and start immediately
+oc --base python:3.12
+```
+
+The choice is saved in `.opencode-box/box.conf` and is used by later builds:
+`oc update` updates OpenCode and the base packages without changing the base
+image. To change it again, run `oc build --base IMAGE`.
+
+This is useful when the project needs tools that are already included in an
+image (for example `node:22`, `python:3.12`, `golang:1.22` or an internal
+image). The OpenCode state in `.opencode-box` (login, sessions, data) is kept;
+only the image is rebuilt. Tools installed in `.opencode-box/local` stay
+available, while packages previously installed with `apt` inside the container
+are not part of the new image.
+
+The image tag is project-specific when the base is not Debian
+(`opencode-devbox:<project>-<hash>`), so projects with different bases do not
+overwrite each other. `--image NAME` selects an explicit tag and is saved too;
+`OC_IMAGE` is a one-off override.
+
+Any Linux image with a POSIX shell and a libc compatible with the OpenCode
+binary can be used. The build installs `git`, `curl`, `tar`, `bash` and `sudo`
+when it finds `apt`, `apk`, `dnf` or `yum`; with other images it assumes the
+base already provides them. Images without a shell (for example `distroless`
+or `scratch`) are not supported. Alpine-based images are accepted only if the
+OpenCode binary runs on their libc.
+
+`oc` uses `--pull` on every build, so a mutable tag such as `node:22` can move.
+For a fixed base, use a version tag or a digest:
+
+```bash
+oc build --base node:22@sha256:...
+```
+
+`oc paths` shows the saved image, the base and the `box.conf` path. To reset
+the state but keep the base, use `oc clean`; `oc clean --all` removes the image
+settings too.
 
 ## API keys and variables
 
@@ -210,7 +284,8 @@ Environment variables supported by `oc` (equivalent to the options):
 
 | Variable | Option | Default | Meaning |
 | --- | --- | --- | --- |
-| `OC_IMAGE` | `--image` | `opencode-devbox:latest` | image name/tag |
+| `OC_BASE_IMAGE` | `--base` | `debian:stable-slim` | one-off base image override (not saved) |
+| `OC_IMAGE` | `--image` | `opencode-devbox:latest` | one-off image name/tag override (not saved) |
 | `OC_CPUS` | `-c, --cpus` | none | CPU limit |
 | `OC_MEMORY` | `-m, --memory` | none | memory limit |
 | `OC_DOCKER_ARGS` | `--docker-arg` | – | extra arguments for `docker run` |
@@ -218,6 +293,9 @@ Environment variables supported by `oc` (equivalent to the options):
 | `OC_NETWORK` | `--network` | Docker default bridge | Docker network to join |
 | `WORKSPACE` | `--workspace` | `$PWD` | host folder mounted in `/workspace` |
 | `OC_BOX_DIR` | `--box-dir` | `$WORKSPACE/.opencode-box` | local folder for config/cache/tools |
+
+The `--base` and `--image` options save the choice in `.opencode-box/box.conf`;
+the corresponding environment variables are one-off overrides.
 
 ## Resource limits (CPU and memory)
 
@@ -296,13 +374,18 @@ What survives when the container stops:
 Packages installed in `~/.local` remain, but the runtime that executes them (for
 example `node` or `python`) must be reinstalled if it came from `apt`. To keep a
 system package permanently, add it to the `Dockerfile` (*base essentials*
-section) and rebuild with `oc build`.
+section) and rebuild with `oc build`, or choose a base image that already
+contains the tools you need:
+
+```bash
+oc build --base node:22
+```
 
 ## docker compose alternative
 
 ```bash
 cp .env.example .env       # set the correct WORKSPACE, USER_ID and GROUP_ID
-oc init                # create the local folders (.opencode-box)
+oc init                    # create the local folders (.opencode-box)
 docker compose build
 docker compose run --rm devbox            # start opencode
 docker compose run --rm devbox bash       # shell
@@ -311,10 +394,13 @@ docker compose run --rm devbox git status # command
 
 Compose uses `WORKSPACE` from `.env` as the folder mounted in `/workspace` and
 as the base for `.opencode-box/`; `OC_CPUS` and `OC_MEMORY` in `.env` apply the
-resource limits. Set `WORKSPACE` to the path of the project you want to work on
-(`.` if the project is this repository). Unlike `oc`, the compose setup does
-not mount `~/.gitconfig`, `~/.ssh` or the SSH agent: if you need them, add the
-volumes to `compose.yaml`.
+resource limits. `OC_BASE_IMAGE` in `.env` selects the base image for
+`docker compose build`, and `OC_IMAGE` selects the image tag. Unlike `oc`,
+compose does not read `.opencode-box/box.conf`, so use separate `.env` files if
+you need different bases for different projects. Set `WORKSPACE` to the path of
+the project you want to work on (`.` if the project is this repository). Unlike
+`oc`, the compose setup does not mount `~/.gitconfig`, `~/.ssh` or the SSH
+agent: if you need them, add the volumes to `compose.yaml`.
 
 ## Docker inside the container (optional)
 
@@ -332,26 +418,41 @@ if you always need it) and rebuild with `oc build`.
 
 ## Customizing and updating the image
 
-Add the packages you need to the `Dockerfile` (*base essentials* section), then
-rebuild:
+The base image and image tag are project settings, not fixed in the Dockerfile.
+Use `--base` to change them:
+
+```bash
+oc build --base node:22
+oc update
+```
+
+`oc update` rebuilds the image with the latest OpenCode version and the system
+updates available in the saved base; it does not change the base. With `oc`,
+every build uses `--pull` and a `CACHE_BUST` that invalidates the OpenCode
+layer.
+
+To add packages to the image itself, edit the `Dockerfile` (*base essentials*
+section) and rebuild:
 
 ```bash
 oc build --no-cache
 ```
 
-The base is the latest `debian:stable-slim` and OpenCode is the standalone binary
-downloaded from the `latest` endpoint. The build also runs `apt-get update` and
-`apt-get upgrade`, so it applies the available Debian base updates. With
-`oc`, every build uses `--pull` and a `CACHE_BUST` that invalidates the
-OpenCode layer, so it picks up the versions available at that moment.
-
-The image is never updated automatically: `oc` only builds it when it does
-not exist yet. On an interactive terminal it asks for confirmation first; in
-scripts and other non-interactive contexts it builds without prompting. To apply
-OpenCode and Debian updates, run:
+The default base is `debian:stable-slim`, which follows the current Debian
+stable release. For a reproducible base, use an explicit tag or digest:
 
 ```bash
-oc update          # alias for build
+oc build --base debian:trixie-slim
+oc build --base debian:trixie-slim@sha256:...
+```
+
+The image is never updated automatically: `oc` only builds it when it does not
+exist yet. On an interactive terminal it asks for confirmation first; in
+scripts and other non-interactive contexts it builds without prompting. To
+apply OpenCode and base updates, run:
+
+```bash
+oc update
 oc build --no-cache
 ```
 
@@ -360,32 +461,27 @@ inside the container are temporary, because the container filesystem is
 discarded when it exits: always use `oc update` to keep the new version in
 the image.
 
-Changes to the `Dockerfile` and other system packages also require `oc
-build` (or `oc update`).
-
-With `docker compose`, updates must be triggered manually:
+With `docker compose`, set `OC_BASE_IMAGE` and `OC_IMAGE` in `.env` and trigger
+updates manually:
 
 ```bash
 docker compose build --pull --no-cache
 ```
 
-`stable-slim` follows the current Debian stable release, so a rebuild may move
-to a new OS release. For a reproducible base, replace the `FROM` line with the
-explicit codename, for example `debian:trixie-slim`.
-
-The `oc help` command lists all available options (`--cpus`, `--memory`,
-`--port`, `--network`, `--mount`, `--workspace`, `--box-dir`, `--docker-arg`,
-`--env-file`, `--docker-socket`, `--ephemeral`, …), the `clean`/`delete`
-commands, and their `--yes`/`--dry-run`/`--env` options.
+The `oc help` command lists all available options (`--base`, `--image`,
+`--cpus`, `--memory`, `--port`, `--network`, `--mount`, `--workspace`,
+`--box-dir`, `--docker-arg`, `--env-file`, `--docker-socket`, `--ephemeral`,
+…), the `clean`/`delete` commands, and their
+`--yes`/`--dry-run`/`--env`/`--all` options.
 
 ## Repository structure
 
 ```text
 .
 ├── bin/              # contains the oc wrapper: build, launch, shell, exec, paths
-├── Dockerfile        # Debian slim image + standalone OpenCode
+├── Dockerfile        # OpenCode on a configurable Linux base
 ├── compose.yaml      # Docker Compose alternative
-├── .env.example      # template for UID/GID, workspace and API keys
+├── .env.example      # template for UID/GID, workspace, base and API keys
 ├── README.md         # English documentation (default)
 └── README.it.md      # Italian documentation
 ```
@@ -394,11 +490,13 @@ commands, and their `--yes`/`--dry-run`/`--env` options.
 
 - **Docker is not responding** → start Docker Desktop (or the daemon): `oc` checks it and reports the problem.
 - **Files have the wrong owner (Linux)** → rebuild with the correct UIDs. With `oc`, `oc build` automatically uses the host's `id -u`/`id -g`; with compose, set `USER_ID` and `GROUP_ID` in `.env`.
-- **A tool "disappears" after a restart** → it was an apt package: add it to the `Dockerfile` or reinstall it for the session. Packages in `~/.local` (npm/pipx) persist.
+- **A tool "disappears" after a restart** → it was an apt package: add it to the `Dockerfile`, choose a base that provides it (`oc build --base IMAGE`), or reinstall it for the session. Packages in `~/.local` (npm/pipx) persist.
+- **You need tools already included in another image** → run `oc build --base IMAGE`; the choice is saved per project and `oc update` keeps it. The project state in `.opencode-box` is not removed.
+- **The saved base is not being used** → check `oc paths`; if the image was built from another base, run `oc build --base IMAGE`.
 - **The container uses too much RAM/CPU** → use `oc --cpus 2 --memory 4g` (or `OC_CPUS`/`OC_MEMORY`, see [Resource limits](#resource-limits-cpu-and-memory)).
 - **Strange characters/colors in the TUI** → set `TERM=xterm-256color` (already done) and use a terminal with 256-color support.
 - **Web UI / server unreachable** → networking is isolated in the container; publish the port, e.g. `oc --port 4096:4096`.
 - **Local state too large / needs sharing** → use `--box-dir /shared/path` (or `OC_BOX_DIR=...`); the database in `.opencode-box/data` can grow to hundreds of MB.
-- **The image does not update by itself** → this is expected: run `oc update` to rebuild it with the latest OpenCode version and Debian updates.
-- **You want to start from scratch** → run `oc clean` (or `oc delete`) to remove the project's local state. You lose login, sessions and tools installed for that project.
+- **The image does not update by itself** → this is expected: run `oc update` to rebuild it with the latest OpenCode version and the saved base's system updates.
+- **You want to start from scratch** → run `oc clean` (or `oc delete`) to remove the project's local state while keeping the base image. Add `--all` to remove the image settings too. You lose login, sessions and tools installed for that project.
 - **You want a throwaway session** → use `oc --ephemeral`; its state is deleted when the command exits.
