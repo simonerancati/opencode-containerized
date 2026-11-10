@@ -8,6 +8,10 @@ services:
         BASE_IMAGE: ${OC_BASE_IMAGE:-debian:stable-slim}
         USER_ID: ${USER_ID:-1000}
         GROUP_ID: ${GROUP_ID:-1000}
+        # Per usare un proxy anche durante la build, aggiungi:
+        # HTTP_PROXY: ${HTTP_PROXY}
+        # HTTPS_PROXY: ${HTTPS_PROXY}
+        # NO_PROXY: ${NO_PROXY}
     image: ${OC_IMAGE:-opencode-devbox:latest}
     init: true
     stdin_open: true
@@ -33,4 +37,6 @@ services:
       - ${WORKSPACE:-.}/.opencode-box/data:/home/dev/.local/share/opencode
       - ${WORKSPACE:-.}/.opencode-box/state:/home/dev/.local/state/opencode
       - ${WORKSPACE:-.}/.opencode-box/cache:/home/dev/.cache/opencode
+      # Facoltativo: CA aziendale; imposta NODE_EXTRA_CA_CERTS nel .env.
+      # - ./company-ca.pem:/tmp/oc-extra-ca.pem:ro
     command: ["opencode"]

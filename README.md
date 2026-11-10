@@ -31,6 +31,8 @@ Repository: <https://github.com/simonerancati/opencode-containerized>
   OpenCode version, the saved base image and its system updates. Nothing is
   updated automatically.
 - **Two ways to use it**: the `oc` script or `docker compose`.
+- **Corporate networks**: standard proxy variables and private CA certificates
+  are forwarded to the container.
 
 ## Prerequisites
 
@@ -297,6 +299,10 @@ Environment variables supported by `oc` (equivalent to the options):
 The `--base` and `--image` options save the choice in `.opencode-box/box.conf`;
 the corresponding environment variables are one-off overrides.
 
+`oc` also forwards `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` (and
+their lowercase variants) and `NODE_EXTRA_CA_CERTS`; see
+[Proxy and certificates](#proxy-and-certificates).
+
 ## Resource limits (CPU and memory)
 
 By default the container can use all host resources. To limit it, use `--cpus`
@@ -345,6 +351,35 @@ bridge does not.
 
 With `--network host`, published ports such as `-p 4096:4096` are ignored.
 With `--network none`, the container has no network access.
+
+### Proxy and certificates
+
+`oc` forwards the standard proxy variables from the host environment:
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, their lowercase variants and
+`NO_PROXY`. When a proxy is configured, it always adds `localhost`,
+`127.0.0.1` and `::1` to `NO_PROXY`, because OpenCode uses loopback connections
+between the CLI and its background service.
+
+If `NODE_EXTRA_CA_CERTS` points to a PEM file on the host, `oc` mounts it
+read-only in the container and sets the variable to the container path. This
+lets OpenCode trust a corporate proxy or inspection certificate.
+
+The same variables can be set in `.env` to keep them for every run. In that
+case, include the loopback addresses in `NO_PROXY` yourself:
+
+```bash
+HTTP_PROXY=http://proxy.example.com:8080
+HTTPS_PROXY=http://proxy.example.com:8080
+NO_PROXY=localhost,127.0.0.1,::1
+```
+
+With `.env`, `NODE_EXTRA_CA_CERTS` must be a path inside the container; mount
+the PEM file with `--mount`/`-v` (or add the volume in `compose.yaml`). Host
+environment variables take precedence over the same variable in `.env`.
+
+For builds behind a proxy, `oc` passes the proxy variables as Docker build
+arguments. `docker compose` uses the proxy configuration of the Docker client
+or explicit `build.args`, and passes variables from `.env` to the container.
 
 For other `docker run` options, `--docker-arg` remains available.
 

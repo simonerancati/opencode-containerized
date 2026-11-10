@@ -31,6 +31,7 @@
 # Equivalent environment variables:
 #   OC_BASE_IMAGE, OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS,
 #   OC_DOCKER_SOCKET, OC_NETWORK, WORKSPACE, OC_BOX_DIR
+#   HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY, NODE_EXTRA_CA_CERTS
 #
 # The base image is stored per project in .opencode-box/box.conf and is kept
 # when OpenCode is updated. The image is never updated automatically: use
@@ -132,6 +133,12 @@ Environment variables:
   OC_NETWORK        Docker network to join (default: Docker bridge)
   WORKSPACE         host folder mounted in /workspace (default: $PWD)
   OC_BOX_DIR        local config/cache folder (default: $WORKSPACE/.opencode-box)
+
+Proxy and certificates:
+  HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY
+                    forwarded to the container; loopback is added to NO_PROXY
+  NODE_EXTRA_CA_CERTS
+                    host PEM file, mounted at /tmp/oc-extra-ca.pem
 EOF
 }
 
@@ -351,6 +358,8 @@ build_image() {
   need_docker
   resolve_settings
   local current=""
+  local proxy_args=()
+  local name value
   if image_exists; then
     current="$(image_base_for "$IMAGE")"
   fi
@@ -359,6 +368,10 @@ build_image() {
   else
     log "base image: $BASE_IMAGE"
   fi
+  for name in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy; do
+    value="${!name-}"
+    [ -n "$value" ] && proxy_args+=(--build-arg "$name=$value")
+  done
   log "building image $IMAGE"
   docker build \
     --pull \
@@ -366,6 +379,7 @@ build_image() {
     --build-arg "USER_ID=$(id -u)" \
     --build-arg "GROUP_ID=$(id -g)" \
     --build-arg "CACHE_BUST=$(date +%s)" \
+    ${proxy_args[@]+"${proxy_args[@]}"} \
     -t "$IMAGE" "$@" "$ROOT_DIR"
   save_box_settings
 }
@@ -436,6 +450,51 @@ print_paths() {
   fi
 }
 
+add_loopback_no_proxy() {
+  local list item
+  list="$(printf '%s' "$1" | tr -d '[:space:]')"
+  for item in localhost 127.0.0.1 ::1; do
+    case ",$list," in
+      *",$item,"*) ;;
+      *) list="${list:+$list,}$item" ;;
+    esac
+  done
+  printf '%s' "$list"
+}
+
+# Forward the proxy variables used by OpenCode and make sure the loopback
+# addresses stay out of the proxy: the CLI talks to its background service
+# over local HTTP connections.
+add_network_env() {
+  local name value no_proxy_value ca host_proxy=0
+  for name in HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy; do
+    value="${!name-}"
+    [ -n "$value" ] || continue
+    envs+=(-e "$name=$value")
+    host_proxy=1
+  done
+
+  if [ "$host_proxy" = "1" ]; then
+    no_proxy_value="${NO_PROXY:-${no_proxy:-}}"
+    no_proxy_value="$(add_loopback_no_proxy "$no_proxy_value")"
+    envs+=(-e "NO_PROXY=$no_proxy_value" -e "no_proxy=$no_proxy_value")
+  else
+    [ -n "${NO_PROXY:-}" ] && envs+=(-e "NO_PROXY=$NO_PROXY")
+    [ -n "${no_proxy:-}" ] && envs+=(-e "no_proxy=$no_proxy")
+  fi
+
+  if [ -n "${NODE_EXTRA_CA_CERTS:-}" ]; then
+    ca="$NODE_EXTRA_CA_CERTS"
+    case "$ca" in
+      /*) ;;
+      *) ca="$(abspath "$ca")" ;;
+    esac
+    [ -f "$ca" ] || die "NODE_EXTRA_CA_CERTS is not a readable file: $NODE_EXTRA_CA_CERTS"
+    mounts+=(-v "$ca:/tmp/oc-extra-ca.pem:ro")
+    envs+=(-e "NODE_EXTRA_CA_CERTS=/tmp/oc-extra-ca.pem")
+  fi
+}
+
 run_in_container() {
   local mounts=(
     -v "$WORKSPACE:/workspace"
@@ -462,6 +521,8 @@ run_in_container() {
     envs+=(--env-file "$f")
   done
   [ -t 0 ] && tty=(-t)
+
+  add_network_env
 
   # host git/ssh (read-only) for signed commits and pushes without copying keys
   [ -f "$HOME/.gitconfig" ] && mounts+=(-v "$HOME/.gitconfig:/home/dev/.gitconfig:ro")
