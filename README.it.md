@@ -71,6 +71,8 @@ oc shell                      # bash interattiva nel container
 oc exec -- git status         # esegue un comando qualsiasi
 oc exec -- npm test           # ...anche tool del progetto
 oc paths                      # mostra workspace e cartelle locali usate
+oc clean                      # rimuove lo stato locale (alias: oc delete)
+oc clean --dry-run            # mostra cosa verrebbe rimosso
 oc init                       # crea .env e cartelle locali, builda l'immagine
 oc build                      # rebuild dopo aver modificato il Dockerfile
 oc update                     # alias di build: aggiorna subito l'immagine
@@ -104,6 +106,7 @@ Ogni opzione che accetta un valore ha anche la forma `--nome=valore`.
 | `--env-file FILE` | – | file di variabili aggiuntivo, ripetibile |
 | `--docker-socket` | off | monta `/var/run/docker.sock` |
 | `--no-docker-socket` | – | non montarlo (default) |
+| `--ephemeral` | off | usa stato temporaneo, rimosso all'uscita del comando |
 | `-h, --help` | – | mostra l'aiuto |
 | `--` | – | tutto ciò che segue viene passato a opencode |
 
@@ -158,6 +161,31 @@ OC_BOX_DIR=~/.local/state/opencode-box oc
 
 Per condividere il login tra più progetti, copia `.opencode-box/data` da un
 progetto all'altro.
+
+Per rimuovere lo stato locale del progetto:
+
+```bash
+oc clean              # chiede conferma
+oc clean --dry-run    # mostra cosa verrebbe rimosso
+oc clean --yes        # non chiede conferma
+oc clean --env        # rimuove anche il file .env del repository
+```
+
+`oc delete` è un alias di `oc clean`. Di default rimuove solo `$BOX_DIR`;
+`--env` rimuove anche il file `.env` del repository. Non tocca il workspace, il
+repository né l'immagine Docker.
+
+Per una singola sessione senza lasciare stato locale:
+
+```bash
+oc --ephemeral
+oc --ephemeral shell
+```
+
+`--ephemeral` usa una cartella temporanea al posto di `.opencode-box` e la
+rimuove all'uscita del comando. Login, sessioni e tool installati durante la
+sessione non vengono conservati. Il file `.env` viene comunque letto, quindi le
+API key restano disponibili. Non è combinabile con `--box-dir`/`OC_BOX_DIR`.
 
 ## API key e variabili
 
@@ -348,7 +376,8 @@ il `FROM` con la codename esplicita, ad esempio `debian:trixie-slim`.
 
 Il comando `oc help` elenca tutte le opzioni disponibili (`--cpus`,
 `--memory`, `--port`, `--network`, `--mount`, `--workspace`, `--box-dir`,
-`--docker-arg`, `--env-file`, `--docker-socket`, …).
+`--docker-arg`, `--env-file`, `--docker-socket`, `--ephemeral`, …), i comandi
+`clean`/`delete` e le relative opzioni `--yes`/`--dry-run`/`--env`.
 
 ## Struttura del repository
 
@@ -372,4 +401,5 @@ Il comando `oc help` elenca tutte le opzioni disponibili (`--cpus`,
 - **Web UI / server non raggiungibile** → la rete è isolata nel container; pubblica la porta, es. `oc --port 4096:4096`.
 - **Stato locale troppo grande / da condividere** → usa `--box-dir /percorso/condiviso` (o `OC_BOX_DIR=...`); il database in `.opencode-box/data` può arrivare a centinaia di MB.
 - **L'immagine non si aggiorna da sola** → è previsto: esegui `oc update` per ricostruirla con l'ultima versione di OpenCode e gli aggiornamenti Debian.
-- **Vuoi ripartire da zero** → cancella `.opencode-box/` del progetto (perdi login, sessioni e tool installati di quel progetto).
+- **Vuoi ripartire da zero** → esegui `oc clean` (o `oc delete`) per rimuovere lo stato locale del progetto. Perdi login, sessioni e tool installati per quel progetto.
+- **Vuoi una sessione usa e getta** → usa `oc --ephemeral`; lo stato viene eliminato all'uscita del comando.

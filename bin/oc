@@ -9,6 +9,7 @@
 #   oc shell                            # interactive bash inside the container
 #   oc exec -- CMD ...                  # run any command inside the container
 #   oc paths                            # show the paths in use
+#   oc clean [--yes] [--dry-run] [--env] # remove the project-local state
 #   oc help                             # help
 #
 # Options (they go before the command and override environment variables):
@@ -24,6 +25,7 @@
 #       --env-file FILE     extra environment file, repeatable
 #       --docker-socket     mount /var/run/docker.sock
 #       --no-docker-socket  do not mount it (default)
+#       --ephemeral         use temporary state and delete it on exit
 #
 # Equivalent environment variables:
 #   OC_IMAGE, OC_CPUS, OC_MEMORY, OC_DOCKER_ARGS, OC_DOCKER_SOCKET,
@@ -39,6 +41,7 @@ IMAGE="${OC_IMAGE:-opencode-devbox:latest}"
 WORKSPACE_ARG="${WORKSPACE:-}"
 BOX_DIR_ARG="${OC_BOX_DIR:-}"
 DOCKER_NETWORK="${OC_NETWORK:-}"
+EPHEMERAL=0
 EXTRA_ENV_FILES=()
 EXTRA_DOCKER_ARGS=()
 
@@ -63,6 +66,7 @@ Commands:
   shell [bash arguments]    open an interactive bash inside the container
   exec -- CMD ...           run any command inside the container
   paths                     show the workspace and local state folders
+  clean, delete             remove the project-local state and exit
   help                      show this help
 
 The image is never updated automatically: use "oc update" to apply Debian
@@ -81,8 +85,15 @@ Options (they go BEFORE the command and override environment variables):
       --env-file FILE       extra environment file, repeatable
       --docker-socket       mount /var/run/docker.sock
       --no-docker-socket    do not mount it (default)
+      --ephemeral           use temporary state, removed when the command exits
   -h, --help                show this help
   --                        everything after it is passed to opencode
+
+Clean options:
+  oc clean [--yes] [--dry-run] [--env]
+  --yes                     do not ask for confirmation
+  --dry-run                 show what would be removed
+  --env                     also remove the repository .env file
 
 Examples:
   oc --cpus 2 --memory 4g
@@ -138,6 +149,7 @@ parse_opts() {
       --env-file=*) EXTRA_ENV_FILES+=("${1#*=}"); shift ;;
       --docker-socket) OC_DOCKER_SOCKET=1; shift ;;
       --no-docker-socket) OC_DOCKER_SOCKET=0; shift ;;
+      --ephemeral) EPHEMERAL=1; shift ;;
       -h | --help) usage; exit 0 ;;
       --) shift; break ;;
       *)
@@ -152,8 +164,12 @@ parse_opts() {
 parse_opts "$@"
 shift "$OPT_CONSUMED"
 
-WORKSPACE="${WORKSPACE_ARG:-$PWD}"
-BOX_DIR="${BOX_DIR_ARG:-$WORKSPACE/.opencode-box}"
+# Options that do not start a container cannot use ephemeral state.
+case "${1:-}" in
+  build | update | init | paths | clean | delete)
+    [ "$EPHEMERAL" = "1" ] && die "--ephemeral can only be used with the TUI, shell or exec"
+    ;;
+esac
 
 abspath() {
   case "$1" in
@@ -162,8 +178,17 @@ abspath() {
   esac
 }
 
-WORKSPACE="$(abspath "$WORKSPACE")"
-BOX_DIR="$(abspath "$BOX_DIR")"
+WORKSPACE="$(abspath "${WORKSPACE_ARG:-$PWD}")"
+
+if [ "$EPHEMERAL" = "1" ]; then
+  [ -z "$BOX_DIR_ARG" ] || die "--ephemeral cannot be combined with --box-dir or OC_BOX_DIR"
+  EPHEMERAL_DIR="$(mktemp -d "${TMPDIR:-/tmp}/oc.XXXXXX")" \
+    || die "cannot create a temporary directory"
+  trap 'rm -rf "$EPHEMERAL_DIR"' EXIT
+  BOX_DIR="$EPHEMERAL_DIR"
+else
+  BOX_DIR="$(abspath "${BOX_DIR_ARG:-$WORKSPACE/.opencode-box}")"
+fi
 
 # Config, data, state and cache live in the project's local folder, so every
 # project has its own isolated OpenCode (and does not touch ~/.config).
@@ -305,6 +330,82 @@ EOF
   log "ready. Start with: oc"
 }
 
+clean() {
+  local assume_yes=0 dry_run=0 remove_env=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -y | --yes) assume_yes=1; shift ;;
+      --dry-run) dry_run=1; shift ;;
+      --env) remove_env=1; shift ;;
+      -h | --help) usage; return 0 ;;
+      *) die "usage: oc clean [--yes] [--dry-run] [--env]" ;;
+    esac
+  done
+
+  local target="" target_real="" workspace_real="" root_real="" pwd_real="" env_file
+  env_file="$ROOT_DIR/.env"
+
+  if [ -e "$BOX_DIR" ]; then
+    target="$BOX_DIR"
+    target_real="$(cd "$target" 2>/dev/null && pwd -P)" || target_real=""
+    [ -n "$target_real" ] || die "cannot resolve $target"
+    workspace_real="$(cd "$WORKSPACE" 2>/dev/null && pwd -P)" || workspace_real="$WORKSPACE"
+    root_real="$(cd "$ROOT_DIR" 2>/dev/null && pwd -P)" || root_real="$ROOT_DIR"
+    pwd_real="$(pwd -P)"
+
+    case "$target_real" in
+      / | "$HOME" | "$pwd_real" | "$workspace_real" | "$root_real")
+        die "refusing to remove $target_real" ;;
+    esac
+    case "$(dirname "$target_real")" in
+      / | /home | /Users | /Volumes)
+        die "refusing to remove $target_real" ;;
+    esac
+    case "$pwd_real/" in
+      "$target_real"/*) die "refusing to remove $target_real: it contains the current directory" ;;
+    esac
+    case "$workspace_real/" in
+      "$target_real"/*) die "refusing to remove $target_real: it contains the workspace" ;;
+    esac
+    case "$root_real/" in
+      "$target_real"/*) die "refusing to remove $target_real: it contains the repository" ;;
+    esac
+  fi
+
+  if [ -z "$target" ] && { [ "$remove_env" != "1" ] || [ ! -f "$env_file" ]; }; then
+    log "nothing to delete"
+    return 0
+  fi
+
+  if [ "$dry_run" = "1" ]; then
+    [ -n "$target" ] && printf 'would remove %s\n' "$target"
+    [ "$remove_env" = "1" ] && [ -f "$env_file" ] && printf 'would remove %s\n' "$env_file"
+    return 0
+  fi
+
+  if [ "$assume_yes" != "1" ]; then
+    [ -t 0 ] || die "refusing to delete without confirmation: run with --yes"
+    [ -n "$target" ] && printf 'Remove %s?\n' "$target" >&2
+    [ "$remove_env" = "1" ] && [ -f "$env_file" ] && printf 'Remove %s?\n' "$env_file" >&2
+    printf 'Continue? [y/N] ' >&2
+    local answer
+    read -r answer || exit 1
+    case "$answer" in
+      [yY] | [yY][eE][sS]) ;;
+      *) printf 'Aborted.\n' >&2; return 1 ;;
+    esac
+  fi
+
+  if [ -n "$target" ]; then
+    rm -rf "$target"
+    log "removed $target"
+  fi
+  if [ "$remove_env" = "1" ] && [ -f "$env_file" ]; then
+    rm -f "$env_file"
+    log "removed $env_file"
+  fi
+}
+
 case "${1:-}" in
   build | update)
     shift
@@ -327,6 +428,10 @@ case "${1:-}" in
     ensure_image
     ensure_dirs
     run_in_container "$@"
+    ;;
+  clean | delete)
+    shift
+    clean "$@"
     ;;
   paths)
     print_paths
